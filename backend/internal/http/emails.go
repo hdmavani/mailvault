@@ -348,14 +348,24 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	bcc := r.FormValue("bcc")
 	subject := r.FormValue("subject")
 	body := r.FormValue("body")
+	// A reply's threading, kept so the draft still answers the original
+	// when it is sent later
+	inReplyTo := strings.TrimSpace(r.FormValue("in_reply_to"))
+	references := referenceList(r.MultipartForm.Value["references"])
 
 	if from == "" {
 		http.Error(w, "from field is required", http.StatusBadRequest)
 		return
 	}
+	for _, id := range append([]string{inReplyTo}, references...) {
+		if id != "" && !isMessageID(id) {
+			http.Error(w, "in_reply_to and references must be Message-IDs like <id@host>", http.StatusBadRequest)
+			return
+		}
+	}
 
 	// These values are written into message headers (see handleSendEmail)
-	for _, v := range []string{from, to, cc, bcc, subject} {
+	for _, v := range append([]string{from, to, cc, bcc, subject, inReplyTo}, references...) {
 		if strings.ContainsAny(v, "\r\n") {
 			http.Error(w, "Header fields must not contain line breaks", http.StatusBadRequest)
 			return
@@ -401,9 +411,16 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 	if bcc != "" {
 		copies += "Bcc: " + bcc + "\r\n"
 	}
+	var thread string
+	if inReplyTo != "" {
+		thread += "In-Reply-To: " + inReplyTo + "\r\n"
+	}
+	if len(references) > 0 {
+		thread += "References: " + strings.Join(references, " ") + "\r\n"
+	}
 	rfc822Content := fmt.Sprintf(
-		"From: %s\r\nTo: %s\r\n%sSubject: %s\r\nDate: %s\r\nMessage-ID: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
-		from, to, copies, subject, now.Format(time.RFC1123Z), messageID, body,
+		"From: %s\r\nTo: %s\r\n%sSubject: %s\r\nDate: %s\r\nMessage-ID: %s\r\n%sMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s",
+		from, to, copies, subject, now.Format(time.RFC1123Z), messageID, thread, body,
 	)
 
 	// Store .eml to disk under drafts mailbox
@@ -447,6 +464,12 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		"id":     draftEmail.ID,
 		"status": "draft",
 	})
+}
+
+// isMessageID reports whether s looks like one RFC 5322 Message-ID, <left@right>
+func isMessageID(s string) bool {
+	return len(s) <= 998 && strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") &&
+		strings.Count(s, "<") == 1 && strings.Count(s, ">") == 1 && !strings.ContainsAny(s, " \t\r\n")
 }
 
 // respondJSON writes a JSON response

@@ -215,6 +215,8 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
             subject: email.subject || parsed.subject || "",
             body: parsed.html || (parsed.text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>"),
             fromAddress: parseAddress(email.sender).address,
+            inReplyTo: parsed.inReplyTo?.trim() || undefined,
+            references: parsed.references?.match(/<[^<>\s]+>/g) ?? [],
         })
     }
 

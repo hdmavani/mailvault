@@ -82,3 +82,25 @@ func (l *Logger) AuditAPIAccess(ctx context.Context, method, path, remoteAddr st
 		slog.Int("status_code", statusCode),
 	)
 }
+
+// AuditAgentToken logs the creation or revocation of an agent access token
+func (l *Logger) AuditAgentToken(ctx context.Context, action, actorID, tokenID, ownerID string, scopes []string) {
+	l.InfoContext(ctx, "agent token "+action,
+		slog.String("event", "agent_token."+action),
+		slog.String("actor_id", actorID),
+		slog.String("token_id", tokenID),
+		slog.String("owner_id", ownerID),
+		slog.Any("scopes", scopes),
+	)
+}
+
+// AuditAgentCall logs one tool call made by an agent over MCP
+func (l *Logger) AuditAgentCall(ctx context.Context, userID, tokenID, tool string, isError bool) {
+	l.InfoContext(ctx, "agent tool call",
+		slog.String("event", "agent.tool_call"),
+		slog.String("user_id", userID),
+		slog.String("token_id", tokenID),
+		slog.String("tool", tool),
+		slog.Bool("error", isError),
+	)
+}

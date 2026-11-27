@@ -34,6 +34,8 @@ export interface DraftContext {
     subject: string;
     body: string;        // HTML body of the draft
     fromAddress: string; // e.g. "support@example.com"
+    inReplyTo?: string;  // set when the draft answers a message
+    references?: string[];
 }
 
 interface ComposeModalProps {
@@ -142,7 +144,7 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
             setBcc(draftContext.bcc ?? "");
             setShowCopies(!!(draftContext.cc || draftContext.bcc));
             setSubject(draftContext.subject);
-            setInReplyTo("");
+            setInReplyTo(draftContext.inReplyTo ?? "");
             html = sanitizeEmailFragment(draftContext.body) || html;
         } else if (replyContext) {
             setFromMailbox(replyContext.myIdentity.split("@")[0] ?? "");
@@ -264,6 +266,13 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
         return formData;
     };
 
+    // The thread a reply continues: the original's references and its own
+    // Message-ID, or those a saved reply draft already carries
+    const threadReferences = (): string[] => {
+        if (replyContext) return [...replyContext.references, replyContext.messageId].filter(Boolean);
+        return draftContext?.references ?? [];
+    };
+
     const handleSend = async (e: React.FormEvent) => {
         e.preventDefault();
         setError(null);
@@ -274,9 +283,8 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
         formData.append("subject", subject);
         formData.append("body", messageHtml());
         if (inReplyTo) formData.append("in_reply_to", inReplyTo);
-        if (replyContext) {
-            formData.append("references", JSON.stringify([...replyContext.references, replyContext.messageId].filter(Boolean)));
-        }
+        const refs = threadReferences();
+        if (refs.length) formData.append("references", JSON.stringify(refs));
         attachments.forEach((file) => formData.append("attachments", file));
 
         setIsSending(true);
@@ -306,6 +314,9 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
         const formData = envelope(from);
         formData.append("subject", subject);
         formData.append("body", messageHtml());
+        if (inReplyTo) formData.append("in_reply_to", inReplyTo);
+        const refs = threadReferences();
+        if (refs.length) formData.append("references", JSON.stringify(refs));
 
         setIsSavingDraft(true);
         try {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/domain"
@@ -32,11 +33,15 @@ type Server struct {
 	settingsRepo *settings.Repository
 	mailboxRepo  *mailbox.Repository
 	templateRepo *templates.Repository
+	tokenRepo    *apitoken.Repository
 	authService  *auth.Service
 	mailStore    *mailstore.Store
 	cfIPChecker  *security.CloudflareIPChecker
 	hmacVerifier *security.HMACVerifier
 	httpServer   *http.Server
+
+	// Messages each agent token may send per window (see limitAgentSends)
+	agentSends *security.AttemptLimiter
 }
 
 // New creates a new HTTP server instance
@@ -49,6 +54,7 @@ func New(
 	settingsRepo *settings.Repository,
 	mailboxRepo *mailbox.Repository,
 	templateRepo *templates.Repository,
+	tokenRepo *apitoken.Repository,
 	authService *auth.Service,
 	mailStore *mailstore.Store,
 	cfIPChecker *security.CloudflareIPChecker,
@@ -63,10 +69,12 @@ func New(
 		settingsRepo: settingsRepo,
 		mailboxRepo:  mailboxRepo,
 		templateRepo: templateRepo,
+		tokenRepo:    tokenRepo,
 		authService:  authService,
 		mailStore:    mailStore,
 		cfIPChecker:  cfIPChecker,
 		hmacVerifier: hmacVerifier,
+		agentSends:   security.NewAttemptLimiter(maxAgentSends, agentSendWindow),
 	}
 }
 
@@ -106,67 +114,98 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/api/inbound/email", inboundHandler.Handle)
 	})
 
-	// Account API (protected by JWT). Users see the mail of their own
-	// addresses; admins see every message.
+	// Account API. Callers sign in with a dashboard session (JWT) or an
+	// agent token. Users see the mail of their own addresses; admins see
+	// every message. Agent tokens reach only the routes whose scope they
+	// carry, with a plain user's rights (see auth.authenticateToken);
+	// everything else is SessionOnly.
 	router.Group(func(r chi.Router) {
 		r.Use(s.authService.Middleware)
 
-		// Current account
-		r.Get("/api/me", s.handleGetMe)
-		r.Patch("/api/me", s.handleUpdateMe)
-		r.Post("/api/user/password", s.handleUpdatePassword)
-
-		r.Get("/api/emails", s.handleListEmails)
-		r.Get("/api/emails/unread-count", s.handleUnreadCount)
-		r.Get("/api/emails/{id}", s.handleGetEmail)
-		r.Delete("/api/emails/{id}", s.handleDeleteEmail)
-		r.Post("/api/emails/{id}/archive", s.handleArchiveEmail) // Archive endpoint
-		r.Post("/api/emails/{id}/restore", s.handleRestoreEmail)
-		r.Delete("/api/emails/{id}/permanent", s.handleDeletePermanently)
-		r.Get("/api/emails/{id}/raw", s.handleGetRawEmail)
-		r.Post("/api/emails/{id}/read", s.handleMarkRead)
-		r.Delete("/api/emails/{id}/read", s.handleMarkUnread)
-
-		// Send API
-		r.Post("/api/emails/send", s.handleSendEmail)
-
-		// Draft API
-		r.Post("/api/emails/draft", s.handleSaveDraft)
-
-		// Message templates
-		r.Get("/api/templates", s.handleListTemplates)
-		r.Post("/api/templates", s.handleCreateTemplate)
-		r.Put("/api/templates/{id}", s.handleUpdateTemplate)
-		r.Delete("/api/templates/{id}", s.handleDeleteTemplate)
-
-		// Domains the account can use (all of them, for admins)
-		r.Get("/api/domains", s.handleListDomains)
-
-		// Operator API
+		// Reading mail
 		r.Group(func(r chi.Router) {
-			r.Use(auth.RequireAdmin)
+			r.Use(auth.RequireScope(apitoken.ScopeRead))
+			r.Get("/api/me", s.handleGetMe)
+			r.Get("/api/emails", s.handleListEmails)
+			r.Get("/api/emails/unread-count", s.handleUnreadCount)
+			r.Get("/api/emails/{id}", s.handleGetEmail)
+			r.Get("/api/emails/{id}/raw", s.handleGetRawEmail)
+			// Domains the account can use (all of them, for admins)
+			r.Get("/api/domains", s.handleListDomains)
+		})
 
-			// Domain management
-			r.Post("/api/domains", s.handleCreateDomain)
-			r.Put("/api/domains/{id}", s.handleUpdateDomain)
-			r.Delete("/api/domains/{id}", s.handleDeleteDomain)
+		// Changing flags and folders
+		r.Group(func(r chi.Router) {
+			r.Use(auth.RequireScope(apitoken.ScopeModify))
+			r.Delete("/api/emails/{id}", s.handleDeleteEmail)
+			r.Post("/api/emails/{id}/archive", s.handleArchiveEmail)
+			r.Post("/api/emails/{id}/restore", s.handleRestoreEmail)
+			r.Post("/api/emails/{id}/read", s.handleMarkRead)
+			r.Delete("/api/emails/{id}/read", s.handleMarkUnread)
+		})
 
-			// Settings Management
-			r.Get("/api/settings", s.handleGetSettings)
-			r.Post("/api/settings", s.handleUpdateSettings)
+		// Drafts and sending
+		r.With(auth.RequireScope(apitoken.ScopeDraft)).Post("/api/emails/draft", s.handleSaveDraft)
+		r.With(auth.RequireScope(apitoken.ScopeSend), s.limitAgentSends).Post("/api/emails/send", s.handleSendEmail)
 
-			// Accounts
-			r.Get("/api/admin/users", s.handleAdminListUsers)
-			r.Post("/api/admin/users", s.handleAdminCreateUser)
-			r.Patch("/api/admin/users/{id}", s.handleAdminUpdateUser)
-			r.Post("/api/admin/users/{id}/password", s.handleAdminResetPassword)
-			r.Delete("/api/admin/users/{id}", s.handleAdminDeleteUser)
+		// MCP endpoint for agent harnesses; each tool checks its own scope
+		r.Post("/api/mcp", s.handleMCP)
 
-			// Addresses a user reads and sends as
-			r.Post("/api/admin/users/{id}/mailboxes", s.handleAdminAssignMailbox)
-			r.Delete("/api/admin/mailboxes/{address}", s.handleAdminRemoveMailbox)
+		// People only: no agent token reaches these
+		r.Group(func(r chi.Router) {
+			r.Use(auth.SessionOnly)
+
+			// Current account
+			r.Patch("/api/me", s.handleUpdateMe)
+			r.Post("/api/user/password", s.handleUpdatePassword)
+
+			r.Delete("/api/emails/{id}/permanent", s.handleDeletePermanently)
+
+			// Agent access tokens of the signed-in account
+			r.Get("/api/tokens", s.handleListTokens)
+			r.Post("/api/tokens", s.handleCreateToken)
+			r.Delete("/api/tokens/{id}", s.handleRevokeToken)
+
+			// Message templates
+			r.Get("/api/templates", s.handleListTemplates)
+			r.Post("/api/templates", s.handleCreateTemplate)
+			r.Put("/api/templates/{id}", s.handleUpdateTemplate)
+			r.Delete("/api/templates/{id}", s.handleDeleteTemplate)
+
+			// Operator API
+			r.Group(func(r chi.Router) {
+				r.Use(auth.RequireAdmin)
+
+				// Domain management
+				r.Post("/api/domains", s.handleCreateDomain)
+				r.Put("/api/domains/{id}", s.handleUpdateDomain)
+				r.Delete("/api/domains/{id}", s.handleDeleteDomain)
+
+				// Settings Management
+				r.Get("/api/settings", s.handleGetSettings)
+				r.Post("/api/settings", s.handleUpdateSettings)
+
+				// Accounts
+				r.Get("/api/admin/users", s.handleAdminListUsers)
+				r.Post("/api/admin/users", s.handleAdminCreateUser)
+				r.Patch("/api/admin/users/{id}", s.handleAdminUpdateUser)
+				r.Post("/api/admin/users/{id}/password", s.handleAdminResetPassword)
+				r.Delete("/api/admin/users/{id}", s.handleAdminDeleteUser)
+
+				// Addresses a user reads and sends as
+				r.Post("/api/admin/users/{id}/mailboxes", s.handleAdminAssignMailbox)
+				r.Delete("/api/admin/mailboxes/{address}", s.handleAdminRemoveMailbox)
+
+				// Every account's agent tokens
+				r.Get("/api/admin/tokens", s.handleAdminListTokens)
+				r.Delete("/api/admin/tokens/{id}", s.handleAdminRevokeToken)
+			})
 		})
 	})
+
+	// MCP over Streamable HTTP has an optional GET stream this server doesn't offer
+	router.Get("/api/mcp", mcpMethodNotAllowed)
+	router.Delete("/api/mcp", mcpMethodNotAllowed)
 
 	return router
 }

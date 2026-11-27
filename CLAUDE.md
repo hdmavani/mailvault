@@ -84,6 +84,7 @@ mail-service/
 - Users send and save drafts only as their own addresses; admins as any address on a configured domain
 - Client addresses (rate limits, logs) come from `security.ClientIP`: X-Forwarded-For is read only from `security.trusted_proxies` (loopback by default), right to left, stepping past at most one Cloudflare hop. Never read forwarding headers directly
 - Domains are admin-managed (`POST/PUT/DELETE /api/domains` need the admin role). Users list only the domains their addresses are on, without secrets or relay credentials
+- Agent access (`internal/apitoken`, `docs/AGENT_ACCESS.md`): users create `mvat_` tokens with scopes (`mail:read`, `mail:draft`, `mail:modify`, `mail:send`). Only a SHA-256 hash is stored. A token acts with a plain user's rights even for admins (the auth middleware hands handlers a copy of the account with the user role). Every authenticated route is either behind `auth.RequireScope` or `auth.SessionOnly`, so a new route must pick one. `POST /api/mcp` is the MCP endpoint (stateless Streamable HTTP); its tools call the REST handlers in-process, so they share the same checks. Password changes and resets revoke the account's tokens
 
 ### Accounts and mailboxes
 

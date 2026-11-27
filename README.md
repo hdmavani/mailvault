@@ -33,6 +33,7 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 - **[Project Overview](./cloudflare_based_mail_service_full_stack_project_overview.md)** - Complete architecture & design
 - **[Deploy Runbook](./docs/DEPLOY.md)** - Install, upgrade, rollback (start here)
 - **[Setup Guide](./docs/SETUP.md)** - Background on each component
+- **[Agent Access](./docs/AGENT_ACCESS.md)** - Connect Claude Code or any MCP client to a mailbox with scoped tokens
 - **[CLAUDE.md](./CLAUDE.md)** - Project guidelines for AI assistants
 - **[AGENTS.md](./AGENTS.md)** - Agent roles and responsibilities
 
@@ -48,6 +49,7 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 - 🧭 Step-by-step Cloudflare setup guide for each domain, with its worker script and secrets
 - 📝 Message templates, inserted from the compose window
 - 🏢 Company mail: everyone gets their own addresses; admins read every mailbox
+- 🤖 Agent access: a built-in MCP endpoint and scoped, expiring, revocable tokens let AI agents read, draft or send mail for a user
 - 📨 Mail between colleagues on hosted domains is delivered straight to their inbox, with no relay and no paid service. Sending to outside addresses uses your own SMTP credentials, set per domain
 
 ## 🛠️ Tech Stack

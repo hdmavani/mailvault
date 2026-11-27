@@ -111,9 +111,45 @@ export interface Template {
 
 export type TemplateInput = Pick<Template, "name" | "subject" | "body">;
 
+// Agent access tokens let an agent harness (an MCP client, a script) use the
+// account's mail. A token acts with a plain user's rights, only within its scopes.
+export type AgentScope = "mail:read" | "mail:draft" | "mail:modify" | "mail:send";
+
+export const AGENT_SCOPES: { scope: AgentScope; label: string; description: string }[] = [
+  { scope: "mail:read", label: "Read mail", description: "List, search and read messages" },
+  { scope: "mail:draft", label: "Save drafts", description: "Write drafts for you to review and send" },
+  { scope: "mail:modify", label: "Organize mail", description: "Mark read or unread, archive, trash, restore" },
+  { scope: "mail:send", label: "Send mail", description: "Send as your addresses, up to 30 messages an hour" },
+];
+
+export interface AgentToken {
+  id: string;
+  user_id: string;
+  name: string;
+  hint: string; // first characters of the token
+  scopes: AgentScope[];
+  created_at: string;
+  expires_at: string;
+  last_used_at?: string;
+  last_used_ip?: string;
+}
+
+export interface NewAgentToken {
+  name: string;
+  scopes: AgentScope[];
+  expires_in_days: number;
+  password: string; // the account password, confirmed again
+}
+
 // Unset: talk to a local maild (npm run dev). Set to "" (release builds):
 // same origin, with nginx proxying /api to maild.
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:9876';
+
+// The MCP endpoint agent harnesses connect to
+export function mcpEndpoint(): string {
+  const base = API_URL || (typeof window !== "undefined" ? window.location.origin : "");
+  return `${base.replace(/\/$/, "")}/api/mcp`;
+}
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -236,6 +272,12 @@ export const MailServiceAPI = {
   deleteEmailPermanently: (id: string) => done(`/api/emails/${id}/permanent`, { method: "DELETE" }),
   sendEmail: (form: FormData) => done("/api/emails/send", { method: "POST", body: form }),
   saveDraft: (form: FormData) => json<{ id: string; status: string }>("/api/emails/draft", { method: "POST", body: form }),
+
+  // Agent access tokens; the secret comes back only from createToken
+  listTokens: () => json<AgentToken[]>("/api/tokens"),
+  createToken: (input: NewAgentToken) =>
+    json<{ token: AgentToken; secret: string }>("/api/tokens", { method: "POST", json: input }),
+  revokeToken: (id: string) => done(`/api/tokens/${id}`, { method: "DELETE" }),
 
   // Message templates
   listTemplates: () => json<Template[]>("/api/templates"),

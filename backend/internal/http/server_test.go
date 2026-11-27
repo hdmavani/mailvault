@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/db"
@@ -63,10 +64,11 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 
 	users := user.NewRepository(database)
+	tokens := apitoken.NewRepository(database)
 	srv := New(cfg, logger.New("ERROR"),
 		email.NewRepository(database.DB), users, domain.NewRepository(database),
 		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database),
-		auth.NewService(users, cfg),
+		tokens, auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300))
 
 	return &testEnv{t: t, handler: srv.Routes(), users: users}

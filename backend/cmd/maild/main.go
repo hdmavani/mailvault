@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/db"
@@ -106,10 +107,12 @@ func main() {
 	}
 
 	// Initialize auth service
-	authService := auth.NewService(userRepo, cfg)
+	// Agent access tokens
+	tokenRepo := apitoken.NewRepository(database)
+	authService := auth.NewService(userRepo, tokenRepo, cfg)
 
 	// Create HTTP server
-	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, authService, mailStore, cfIPChecker, hmacVerifier)
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tokenRepo, authService, mailStore, cfIPChecker, hmacVerifier)
 
 	// Start HTTP server in goroutine
 	serverErr := make(chan error, 1)

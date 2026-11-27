@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/config"
+	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/user"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -21,7 +23,12 @@ var (
 // Service handles authentication logic
 type Service struct {
 	userRepo *user.Repository
+	tokens   *apitoken.Repository
 	config   *config.Config
+
+	// Agent tokens: failed lookups per client address, and requests per token
+	tokenFailures *security.AttemptLimiter
+	tokenRequests *security.AttemptLimiter
 
 	// dummyHash is compared against when a username doesn't exist, so the
 	// response time doesn't reveal which usernames are registered.
@@ -29,13 +36,29 @@ type Service struct {
 }
 
 // NewService creates a new auth service
-func NewService(userRepo *user.Repository, cfg *config.Config) *Service {
+func NewService(userRepo *user.Repository, tokens *apitoken.Repository, cfg *config.Config) *Service {
 	dummyHash, _ := bcrypt.GenerateFromPassword([]byte("timing-equalizer"), bcrypt.DefaultCost)
 	return &Service{
-		userRepo:  userRepo,
-		config:    cfg,
-		dummyHash: dummyHash,
+		userRepo:      userRepo,
+		tokens:        tokens,
+		config:        cfg,
+		dummyHash:     dummyHash,
+		tokenFailures: security.NewAttemptLimiter(maxTokenFailuresByIP, tokenWindow),
+		tokenRequests: security.NewAttemptLimiter(maxRequestsPerToken, tokenWindow),
 	}
+}
+
+// VerifyPassword checks an account's current password, for actions that
+// need it confirmed again even within a valid session
+func (s *Service) VerifyPassword(ctx context.Context, userID, password string) error {
+	u, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to fetch user: %w", err)
+	}
+	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
+		return ErrInvalidCredentials
+	}
+	return nil
 }
 
 // HashPassword returns the bcrypt hash stored for an account password
@@ -122,6 +145,7 @@ func (s *Service) ParseToken(tokenString string) (*Claims, error) {
 // ChangePassword verifies the old password and sets the new one. The change
 // revokes every existing login token for the account, including the one used
 // for this request, so it returns a fresh token for the caller to keep using.
+// It also revokes all of the account's agent tokens.
 func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) (string, error) {
 	u, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
@@ -142,6 +166,11 @@ func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPa
 
 	if err := s.userRepo.UpdatePassword(ctx, userID, newHash); err != nil {
 		return "", fmt.Errorf("failed to update password: %w", err)
+	}
+	// Agent tokens go too: a password change is how an account is taken back
+	// after a compromise, and a token minted by an intruder must not survive it
+	if _, err := s.tokens.RevokeAllForUser(ctx, userID); err != nil {
+		return "", err
 	}
 
 	// Reload for the bumped token_version

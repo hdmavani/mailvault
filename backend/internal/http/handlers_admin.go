@@ -297,6 +297,12 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Failed to reset password", http.StatusInternalServerError)
 		return
 	}
+	// A reset takes the account back; agent tokens made before it go too
+	if _, err := s.tokenRepo.RevokeAllForUser(ctx, target.ID); err != nil {
+		s.logger.ErrorContext(ctx, "failed to revoke agent tokens", "error", err)
+		http.Error(w, "Password reset, but its agent tokens could not be revoked", http.StatusInternalServerError)
+		return
+	}
 
 	s.logger.AuditAdmin(ctx, "user.password_reset", actor.ID, target.ID)
 	w.WriteHeader(http.StatusNoContent)
@@ -331,6 +337,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		run  func(context.Context, string) error
 	}{
 		{"addresses", s.mailboxRepo.DeleteByUser},
+		{"agent tokens", s.tokenRepo.DeleteByUser},
 		{"templates", s.templateRepo.DeleteByOwner},
 		{"account", s.userRepo.Delete},
 	} {
