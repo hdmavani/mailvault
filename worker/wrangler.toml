@@ -1,0 +1,11 @@
+# Cloudflare Email Worker: forwards each inbound message to MailService,
+# signed with the domain's HMAC secret.
+#
+# Deploy:   npx wrangler deploy
+# Secrets:  npx wrangler secret put HMAC_KEY      (the domain's signing secret)
+#           npx wrangler secret put INBOUND_API   (https://<your host>/api/inbound/email)
+#
+# Then route mail to it: Email Routing > Routing rules > Catch-all > Send to a Worker.
+name = "mailservice-inbound"
+main = "index.js"
+compatibility_date = "2025-01-01"

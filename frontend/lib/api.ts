@@ -1,0 +1,291 @@
+import { clearToken, getToken, setToken } from "@/lib/auth";
+
+// Email types matching backend schema
+export type Folder = "inbox" | "sent" | "drafts" | "archive" | "trash";
+
+export interface Email {
+  id: string;
+  owner_id: string; // account that reads it; "" while no one holds the address
+  domain: string;
+  mailbox: string; // recipient address, "sent" or "drafts"
+  message_id: string;
+  upstream_message_id?: string;
+  sender: string;
+  recipients: string[] | null;
+  subject: string;
+  received_at: string;
+  file_path: string;
+  size_bytes: number;
+  flags: string[] | null;
+  created_at: string;
+}
+
+export interface EmailListResponse {
+  emails: Email[] | null;
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface EmailFilters {
+  folder?: Folder;
+  domain?: string;
+  owner?: string; // admins: one account's mail
+  q?: string;
+  unread?: boolean; // only messages not yet read
+  limit?: number;
+  offset?: number;
+}
+
+// Outbound mail goes through SMTP only
+export interface OutboundConfig {
+  provider?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_user?: string;
+  smtp_pass?: string;
+}
+
+export interface Domain {
+  id: string;
+  name: string;
+  hmac_secret: string; // admins only; "" for everyone else
+  outbound_provider: string; // 'smtp' or '' (none — inbound only)
+  outbound_config?: OutboundConfig | null; // admins only
+  can_send: boolean; // an SMTP relay is configured
+  created_at: string;
+  updated_at?: string;
+}
+
+// Accounts: admins manage everything and read all mail; users read and send
+// only as the addresses assigned to them
+export type Role = "admin" | "user";
+export type AccountStatus = "active" | "suspended";
+
+export interface User {
+  id: string;
+  username: string;
+  email: string;
+  role: Role;
+  status: AccountStatus;
+  last_login_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+// An address assigned to one account
+export interface Mailbox {
+  address: string;
+  user_id: string;
+  created_at: string;
+}
+
+export interface Me {
+  user: User;
+  mailboxes: Mailbox[];
+}
+
+export interface AdminUser extends User {
+  mailboxes: string[];
+}
+
+export interface NewUserInput {
+  username: string;
+  email: string;
+  password: string;
+  role: Role;
+  mailboxes: string[];
+}
+
+export type UserUpdate = Partial<Pick<User, "email" | "role" | "status">>;
+
+// A saved subject and body to start a message from, private to its account
+export interface Template {
+  id: string;
+  name: string;
+  subject: string;
+  body: string; // HTML
+  created_at: string;
+  updated_at: string;
+}
+
+export type TemplateInput = Pick<Template, "name" | "subject" | "body">;
+
+// Unset: talk to a local maild (npm run dev). Set to "" (release builds):
+// same origin, with nginx proxying /api to maild.
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:9876';
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+type RequestOptions = Omit<RequestInit, "body"> & { body?: BodyInit; json?: unknown };
+
+async function send(path: string, { json, headers, ...init }: RequestOptions = {}): Promise<Response> {
+  const token = getToken();
+  const h = new Headers(headers);
+  if (token) h.set("Authorization", `Bearer ${token}`);
+  if (json !== undefined) h.set("Content-Type", "application/json");
+
+  const response = await fetch(`${API_URL}${path}`, {
+    cache: "no-store",
+    ...init,
+    headers: h,
+    body: json !== undefined ? JSON.stringify(json) : init.body,
+  });
+
+  // The session ended (expired, or the account was suspended or deleted)
+  if (response.status === 401 && token) {
+    clearToken();
+    if (!window.location.pathname.startsWith("/login")) {
+      window.location.href = "/login?session=expired";
+    }
+  }
+
+  if (!response.ok) {
+    // The backend answers errors with a plain-text message meant for people
+    const message = (await response.text().catch(() => "")).trim();
+    throw new ApiError(response.status, message || response.statusText || "Request failed");
+  }
+
+  return response;
+}
+
+async function json<T>(path: string, options?: RequestOptions): Promise<T> {
+  const response = await send(path, options);
+  return response.json() as Promise<T>;
+}
+
+async function done(path: string, options?: RequestOptions): Promise<void> {
+  await send(path, options);
+}
+
+export const MailServiceAPI = {
+  login(username: string, password: string) {
+    return json<{ token: string; user: User }>("/api/login", { method: "POST", json: { username, password } });
+  },
+
+  // Current account
+  me: () => json<Me>("/api/me"),
+  updateProfile: (profile: { email: string }) => json<Me>("/api/me", { method: "PATCH", json: profile }),
+  // A password change signs out every other session; the server returns a
+  // new token so this one stays signed in
+  async changePassword(oldPassword: string, newPassword: string) {
+    const { token } = await json<{ token: string }>("/api/user/password", {
+      method: "POST",
+      json: { old_password: oldPassword, new_password: newPassword },
+    });
+    setToken(token);
+  },
+
+  /**
+   * List emails in a folder with optional filters
+   */
+  listEmails(filters: EmailFilters = {}) {
+    const params = new URLSearchParams();
+    if (filters.folder) params.set("folder", filters.folder);
+    if (filters.domain) params.set("domain", filters.domain);
+    if (filters.owner) params.set("owner", filters.owner);
+    if (filters.q) params.set("q", filters.q);
+    if (filters.unread) params.set("unread", "1");
+    if (filters.limit) params.set("limit", String(filters.limit));
+    if (filters.offset) params.set("offset", String(filters.offset));
+    const qs = params.toString();
+    return json<EmailListResponse>(`/api/emails${qs ? `?${qs}` : ""}`);
+  },
+
+  getEmail: (id: string) => json<Email>(`/api/emails/${id}`),
+
+  /**
+   * Raw .eml bytes, kept binary so non-UTF-8 messages parse correctly
+   */
+  getRawEmail: (id: string) => send(`/api/emails/${id}/raw`).then((r) => r.arrayBuffer()),
+
+  /**
+   * Save the raw .eml file. Fetched with the auth header, so a plain link won't do.
+   */
+  async downloadRawEmail(id: string) {
+    const blob = await send(`/api/emails/${id}/raw`).then((r) => r.blob());
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${id}.eml`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  markAsRead: (id: string) => done(`/api/emails/${id}/read`, { method: "POST" }),
+  markAsUnread: (id: string) => done(`/api/emails/${id}/read`, { method: "DELETE" }),
+
+  /**
+   * Inbox messages not yet read, scoped like the inbox listing
+   */
+  unreadCount(filters: { domain?: string; owner?: string } = {}) {
+    const params = new URLSearchParams();
+    if (filters.domain) params.set("domain", filters.domain);
+    if (filters.owner) params.set("owner", filters.owner);
+    const qs = params.toString();
+    return json<{ inbox: number }>(`/api/emails/unread-count${qs ? `?${qs}` : ""}`).then((r) => r.inbox);
+  },
+  archiveEmail: (id: string) => done(`/api/emails/${id}/archive`, { method: "POST" }),
+  restoreEmail: (id: string) => done(`/api/emails/${id}/restore`, { method: "POST" }),
+  deleteEmail: (id: string) => done(`/api/emails/${id}`, { method: "DELETE" }),
+  deleteEmailPermanently: (id: string) => done(`/api/emails/${id}/permanent`, { method: "DELETE" }),
+  sendEmail: (form: FormData) => done("/api/emails/send", { method: "POST", body: form }),
+  saveDraft: (form: FormData) => json<{ id: string; status: string }>("/api/emails/draft", { method: "POST", body: form }),
+
+  // Message templates
+  listTemplates: () => json<Template[]>("/api/templates"),
+  createTemplate: (input: TemplateInput) => json<Template>("/api/templates", { method: "POST", json: input }),
+  updateTemplate: (id: string, input: TemplateInput) => json<Template>(`/api/templates/${id}`, { method: "PUT", json: input }),
+  deleteTemplate: (id: string) => done(`/api/templates/${id}`, { method: "DELETE" }),
+
+  // Domains: everyone can list the ones they use; only admins change them
+  listDomains: () => json<Domain[] | null>("/api/domains").then((d) => d ?? []),
+  createDomain: (input: { name: string; outbound_provider?: string; outbound_config?: OutboundConfig; hmac_secret?: string }) =>
+    json<Domain>("/api/domains", { method: "POST", json: input }),
+  updateDomain: (id: string, updates: { hmac_secret?: string; outbound_provider?: string; outbound_config?: OutboundConfig }) =>
+    json<Domain>(`/api/domains/${id}`, { method: "PUT", json: updates }),
+  deleteDomain: (id: string) => done(`/api/domains/${id}`, { method: "DELETE" }),
+};
+
+// Operator-only endpoints; the backend answers 403 for everyone else
+export const AdminAPI = {
+  listUsers: () => json<AdminUser[]>("/api/admin/users"),
+  createUser: (input: NewUserInput) => json<AdminUser>("/api/admin/users", { method: "POST", json: input }),
+  updateUser: (id: string, update: UserUpdate) => json<AdminUser>(`/api/admin/users/${id}`, { method: "PATCH", json: update }),
+  resetPassword: (id: string, password: string) => done(`/api/admin/users/${id}/password`, { method: "POST", json: { password } }),
+  deleteUser: (id: string) => done(`/api/admin/users/${id}`, { method: "DELETE" }),
+
+  // Addresses an account reads and sends as
+  assignMailbox: (userId: string, address: string) =>
+    json<AdminUser>(`/api/admin/users/${userId}/mailboxes`, { method: "POST", json: { address } }),
+  removeMailbox: (address: string) => done(`/api/admin/mailboxes/${encodeURIComponent(address)}`, { method: "DELETE" }),
+};
+
+// Fired after anything that changes mailbox contents, so open lists refresh
+export const MAIL_CHANGED = "mail:changed";
+
+export function notifyMailChanged() {
+  window.dispatchEvent(new Event(MAIL_CHANGED));
+}
+
+// Fired when messages are read, marked unread, or leave the inbox, so the
+// unread count refreshes without reloading the list itself
+export const UNREAD_CHANGED = "mail:unread-changed";
+
+export function notifyUnreadChanged() {
+  window.dispatchEvent(new Event(UNREAD_CHANGED));
+}
+
+export function isRead(email: Pick<Email, "flags">): boolean {
+  return !!email.flags?.includes("read");
+}
+
+// A domain can send once its SMTP relay is configured
+export function canSend(d: Domain): boolean {
+  return d.can_send;
+}

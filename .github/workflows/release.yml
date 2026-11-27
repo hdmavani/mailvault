@@ -1,0 +1,131 @@
+name: Release
+
+# Push a version tag to publish a GitHub Release:
+#   git tag v1.2.3 && git push origin v1.2.3
+# A tag with a hyphen (v1.3.0-rc.1) is published as a pre-release.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  backend:
+    name: Backend ${{ matrix.goarch }}
+    needs: checks
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Build and package
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0" # SQLite is pure Go (modernc.org/sqlite), so static binaries work
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          name="mailservice-${TAG}-linux-${GOARCH}"
+          out="dist/${name}"
+          mkdir -p "$out/bin" "$out/configs" "$out/worker" "$out/docs"
+
+          ldflags="-s -w -X main.version=${TAG}"
+          (cd backend && go build -trimpath -ldflags "$ldflags" -o "../$out/bin/maild" ./cmd/maild)
+          (cd backend && go build -trimpath -ldflags "-s -w" -o "../$out/bin/create-admin" ./cmd/create-admin)
+
+          cp backend/configs/maild.example.yaml backend/configs/nginx.conf.example "$out/configs/"
+          cp worker/index.js worker/wrangler.toml "$out/worker/"
+          cp docs/DEPLOY.md "$out/docs/"
+          cp LICENSE README.md "$out/"
+
+          tar -C dist -czf "dist/${name}.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-${{ matrix.goarch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  frontend:
+    name: Dashboard
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build standalone server
+        working-directory: frontend
+        run: |
+          npm ci
+          # Empty API URL: the dashboard calls /api on its own origin, which
+          # nginx proxies to maild. One build then works on any domain.
+          export NEXT_PUBLIC_API_URL=
+          export NEXT_OUTPUT=standalone
+          npm run build
+
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          name="mailservice-web-${TAG}"
+          out="dist/${name}"
+          mkdir -p "$out"
+          cp -a frontend/.next/standalone/. "$out/"
+          mkdir -p "$out/.next"
+          cp -a frontend/.next/static "$out/.next/static"
+          if [ -d frontend/public ]; then cp -a frontend/public "$out/public"; fi
+          tar -C dist -czf "dist/${name}.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
+            --title "$TAG" --generate-notes --verify-tag $prerelease

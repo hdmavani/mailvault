@@ -1,0 +1,261 @@
+@AGENTS.md
+
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+This is a **self-hosted, Cloudflare-fronted email management system**. The architecture uses Cloudflare Email Routing as a security shield to receive emails and forward them to a private VPS for storage and management, keeping the VPS IP hidden from MX records and spam scanners.
+
+**Critical Philosophy**: This project is **infrastructure-first, not UI-first**. It builds "boring, predictable, long-running infrastructure software" using standard Go conventions. Email punishes optimism—strict adherence to the architectural spec is non-negotiable.
+
+## Primary Documentation
+
+- **`cloudflare_based_mail_service_full_stack_project_overview.md`** - PRIMARY SOURCE OF TRUTH
+  - Complete architecture diagrams
+  - API specifications
+  - Security model
+  - Mandated project structure
+- **`AGENTS.md`** - Agent role boundaries and constraints
+- **`docs/DEPLOY.md`** - Deploy runbook (install, upgrade, rollback, release). Follow it for any deployment; `DEPLOYMENT.local.md` (gitignored, if present) overrides it for this operator's server
+
+**Always** verify implementation decisions against the overview doc before making changes.
+
+## Architecture Flow
+
+### Inbound Email
+```
+Internet → Cloudflare MX → Cloudflare Email Worker → Backend API (VPS) → Disk (.eml) + DB (metadata)
+```
+
+### Outbound Email
+```
+Frontend/API ─┬→ recipient on a hosted domain → Disk (.eml) + DB, straight to their inbox
+              └→ anyone else → SMTP Relay (Resend/SES/Brevo) → Recipient
+```
+Receiving is only Cloudflare Email Routing; sending to the internet is only through the SMTP credentials an admin sets per domain (`domains.outbound_config`, Settings → Domains → Sending). There is no built-in MTA. A send splits its envelope (`splitRecipients` in `internal/http/local_delivery.go`): addresses on domains in the `domains` table are stored locally without the Bcc header, exactly like inbound mail. Only the rest goes to the relay (`SendRequest.RelayTo`). A domain with no relay can still mail colleagues; outside recipients are refused before anything is stored.
+
+**Key Principle**: Cloudflare handles exposure, your server handles ownership.
+
+## Technology Stack
+
+- **Backend**: Go 1.22+
+- **Edge**: Cloudflare Workers (JavaScript)
+- **Database**: PostgreSQL or SQLite (metadata only)
+- **Storage**: Local filesystem (`.eml` files are source of truth)
+- **Frontend**: Next.js 14+ (TypeScript, TailwindCSS)
+
+## Project Structure
+
+```
+mail-service/
+├── backend/            # Go Backend
+│   ├── cmd/maild/      # Binary entrypoint (keep main.go small)
+│   ├── internal/       # Private application code
+│   │   ├── config/     # Configuration loading
+│   │   ├── http/       # HTTP server infrastructure only
+│   │   ├── inbound/    # Email ingestion (handler, validator, streaming)
+│   │   ├── mailstore/  # Durable email storage (disk is source of truth)
+│   │   ├── parser/     # Lightweight header parsing only
+│   │   ├── domain/     # Multi-domain isolation
+│   │   ├── mailbox/    # Which account reads which address
+│   │   ├── email/      # Email metadata entities
+│   │   ├── outbound/   # Outbound mail abstraction (SMTP providers)
+│   │   ├── security/   # HMAC validation, Cloudflare IP checks, rate limits
+│   │   ├── search/     # Inbox search and filtering
+│   │   └── db/         # Database lifecycle and migrations
+│   ├── pkg/            # Reusable utilities (logger, etc.)
+│   ├── configs/        # Configuration files
+│   ├── go.mod
+│   └── go.sum
+├── frontend/           # Next.js Dashboard
+├── worker/             # Cloudflare Email Worker
+└── scripts/            # Deployment scripts
+```
+
+**Architectural Rules**:
+- No circular dependencies
+- Disk before database (DB can be rebuilt from `.eml` files)
+- Nothing in `pkg/` may import `internal/`
+- Keep Workers dumb—no parsing, storage, or business logic
+- Multi-domain support from day one
+- Mailbox isolation: an admin assigns addresses to users (`internal/mailbox`). Inbound mail gets `emails.owner_id` from the address that received it ("" when no one holds it). Every email read goes through `email.Viewer`: users see only their own mail, other IDs answer 404; admins (`Viewer.All`) see everything
+- Users send and save drafts only as their own addresses; admins as any address on a configured domain
+- Client addresses (rate limits, logs) come from `security.ClientIP`: X-Forwarded-For is read only from `security.trusted_proxies` (loopback by default), right to left, stepping past at most one Cloudflare hop. Never read forwarding headers directly
+- Domains are admin-managed (`POST/PUT/DELETE /api/domains` need the admin role). Users list only the domains their addresses are on, without secrets or relay credentials
+
+### Accounts and mailboxes
+
+- Roles: `admin` (manages domains, accounts and addresses; reads all mail) and `user` (reads and sends as their assigned addresses). Status `suspended` blocks sign-in and rejects existing tokens, because the auth middleware reloads the account on every request
+- Assigning an address claims only the mail it received while unassigned (`owner_id = ''`). Removing an address keeps its mail with the previous holder; a deleted account's mail keeps its old owner ID, so only admins see it and a later holder of the address can't claim it
+- There are no plans or quotas (removed in migration 000009)
+- The first admin is created with `cmd/create-admin`; maild logs a warning at startup when no active admin exists
+
+## Common Commands
+
+### Build Backend
+```bash
+cd backend
+go build -o bin/maild ./cmd/maild
+```
+
+### Run Backend
+```bash
+cd backend
+./bin/maild
+```
+
+### Test Backend (when implemented)
+```bash
+cd backend
+go test ./...
+```
+
+### Run specific package tests (when implemented)
+```bash
+cd backend
+go test ./internal/inbound/...
+```
+
+### CI and releases
+- `.github/workflows/ci.yml` runs on pushes and PRs: gofmt, go vet, go test, frontend typecheck and standalone build, Worker syntax check
+- `.github/workflows/release.yml` runs on a `v*.*.*` tag: same checks, then static linux/amd64 + arm64 backend archives, the standalone dashboard archive and `SHA256SUMS`, published as a GitHub Release
+- Release builds set `NEXT_PUBLIC_API_URL=` (empty: dashboard calls `/api` on its own origin) and `NEXT_OUTPUT=standalone`; unset, `npm run dev` still talks to `http://localhost:9876`
+- `maild -version` prints the version injected with `-ldflags "-X main.version=..."`
+
+### Frontend Development
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+### Build Frontend
+```bash
+cd frontend
+npm run build
+```
+
+## Branch Policy
+
+- Work directly on `main`. Do not create, switch to, or commit on another branch or a git worktree unless the user names a different branch for the task.
+- When the user names a branch, use it for that task only, then go back to `main` for later work unless told otherwise.
+- Before starting, run `git fetch origin` and check `git log HEAD..origin/main`; if `main` is behind, fast-forward it (`git pull --ff-only`) so work isn't built on a stale base.
+- Commit and push only when the user asks.
+
+## Development Workflow
+
+### Security-Critical Rules
+
+1. **Inbound Email Validation** (3 layers):
+   - Layer 1: Accept only Cloudflare IP ranges, checked on the hop: the address that connected to our own proxies (`security.HopIP`), never a caller-supplied header
+   - Layer 2: HMAC signature verification (domain-scoped secret)
+   - Layer 3: Payload size limits, stream to disk (never buffer fully)
+
+2. **Never expose SMTP ports** - Use relay abstraction for outbound
+
+3. **Never trust inbound payloads blindly** - Validate before persisting
+
+### Email Storage Pattern
+
+- Store raw emails as `.eml` files in deterministic paths:
+  ```
+  /mailstore/{domain}/{mailbox}/YYYY/MM/{uuid}.eml
+  ```
+- Parse only headers for metadata
+- Database stores metadata only (message_id, from, to, subject, received_at, file_path, flags)
+- Full MIME parsing is deferred
+
+### Inbound API Specification
+
+**Endpoint**: `POST /api/inbound/email`
+
+**Required Headers**:
+```
+X-Mail-Domain: example.com
+X-Mailbox: user@example.com
+X-Mail-Signature: <HMAC_SHA256>
+X-Mail-Timestamp: <unix_epoch>
+Content-Type: message/rfc822
+```
+
+**Body**: Raw RFC-822 email (binary-safe, no base64/JSON wrapping)
+
+**HMAC Signature**:
+```
+signature = HMAC_SHA256(
+  secret_for_domain,
+  timestamp + '\n' + raw_email_bytes
+)
+```
+
+**Validation**: Timestamp max skew ±300s, signature mismatch → 403
+
+**Response**: `202 Accepted` with `{"id": "uuid", "status": "stored"}`
+
+### Cloudflare Worker Pattern
+
+The worker in `worker/index.js` must remain minimal:
+- Receive email from Cloudflare routing
+- Attach routing metadata (domain, mailbox, timestamp)
+- Sign with HMAC
+- Forward raw email to backend
+- **No parsing, storage, or business logic**
+
+## Non-Goals
+
+This project **intentionally does NOT**:
+- Compete with Gmail or provide IMAP/POP3
+- Handle end-user spam filtering
+- Support public mailbox access
+- Replace enterprise mail platforms
+
+This is a **controlled mail ingestion system** and operator dashboard.
+
+## Agent Constraints (from AGENTS.md)
+
+When working on this codebase:
+
+- **Backend Agent**: Handle inbound API, file storage, metadata indexing, search—never expose SMTP ports or trust payloads blindly
+- **Cloudflare Agent**: Keep Workers lightweight—no heavy parsing, storage, or business logic
+- **Security Agent**: Enforce token rotation, HMAC validation, IP allowlists—can block releases
+- **Frontend Agent**: Build read-only dashboard with safe HTML rendering only
+
+## Design Principles
+
+- **One binary** - Single `maild` process
+- **Disk before database** - `.eml` files are source of truth
+- **Dumb edge, strict core** - Workers stay simple, backend enforces rules
+- **SMTP is optional, inbound is sacred** - Receiving mail is core, sending is abstracted
+- **Multi-domain from day one** - Scale across domains without duplicating infrastructure
+- **Rebuildable state** - Database can be reconstructed from disk
+
+## Configuration
+
+Example config in `backend/configs/maild.example.yaml`:
+- Server port/host
+- HMAC secrets (domain-scoped, rotatable)
+- Cloudflare IP allowlist
+- Storage root directory
+- Database DSN
+
+Never commit secrets—use environment variables or external secret management.
+
+## Future Enhancements (Post-MVP)
+
+- Spam scoring (Rspamd)
+- Full-text search (Meilisearch/OpenSearch)
+- Attachment previews
+- Webhooks per domain
+- S3-based mailstore
+- Retention policies
+
+## Code Style Notes
+
+- Follow standard Go conventions
+- Keep `backend/cmd/maild/main.go` small and explicit (no business logic)
+- Use context propagation for request lifecycle
+- Stream large payloads, never buffer fully in memory
+- Fail loudly on startup errors
+- Log audit entries for all inbound mail

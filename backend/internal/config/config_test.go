@@ -1,0 +1,45 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The shipped example must load once the operator fills in a real secret,
+// and must be refused while it still carries the placeholder.
+func TestExampleConfig(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "configs", "maild.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "maild.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Setenv("MAIL_JWT_SECRET", "")
+
+	if _, err := Load(write(string(example))); err == nil || !strings.Contains(err.Error(), "placeholder") {
+		t.Fatalf("example with placeholder secret: err = %v, want placeholder error", err)
+	}
+
+	filled := strings.Replace(string(example), "CHANGE_ME_RUN_openssl_rand_hex_32", strings.Repeat("ab", 32), 1)
+	cfg, err := Load(write(filled))
+	if err != nil {
+		t.Fatalf("example with real secret: %v", err)
+	}
+	if cfg.Server.Port != 9876 {
+		t.Errorf("port = %d, want 9876 (nginx.conf.example proxies there)", cfg.Server.Port)
+	}
+
+	// MAIL_JWT_SECRET replaces the placeholder without editing the file
+	t.Setenv("MAIL_JWT_SECRET", strings.Repeat("cd", 32))
+	if _, err := Load(write(string(example))); err != nil {
+		t.Fatalf("placeholder overridden by MAIL_JWT_SECRET: %v", err)
+	}
+}

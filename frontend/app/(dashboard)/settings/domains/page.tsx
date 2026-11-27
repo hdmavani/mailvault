@@ -1,0 +1,368 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Globe, Loader2, ShieldOff, MoreHorizontal, Plus, RefreshCw, Rocket, Settings2, Trash2 } from "lucide-react";
+import { MailServiceAPI, canSend, type Domain, type OutboundConfig } from "@/lib/api";
+import { errorMessage, formatDate } from "@/lib/format";
+import { useAuth } from "@/lib/context/AuthContext";
+import { useDomain } from "@/lib/context/DomainContext";
+import { Button, buttonStyles } from "@/components/ui/Button";
+import { Badge } from "@/components/ui/Badge";
+import { Input } from "@/components/ui/Input";
+import { Field, FormMessage, Select } from "@/components/ui/Field";
+import { Dialog } from "@/components/ui/Dialog";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
+import { useConfirm } from "@/components/ui/Confirm";
+import { useToast } from "@/components/ui/Toast";
+
+// Outbound mail goes through an SMTP relay (e.g. smtp.resend.com, Brevo, SES)
+const providers = [
+    { value: "", label: "None (internal mail only)" },
+    { value: "smtp", label: "SMTP relay" },
+];
+
+const providerLabel = (p: string) => providers.find((x) => x.value === p)?.label ?? p;
+
+const generateSecret = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(32)))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+
+export default function DomainsSettingsPage() {
+    const { isAdmin } = useAuth();
+    const { domains, isLoading, refreshDomains } = useDomain();
+    const router = useRouter();
+    const confirm = useConfirm();
+    const toast = useToast();
+
+    const [adding, setAdding] = useState(false);
+    const [configuring, setConfiguring] = useState<Domain | null>(null);
+
+    const guideFor = (domain: Domain, section = "") => `/settings/domains/setup?domain=${domain.id}${section}`;
+
+    // ?sending=<domain id> (linked from the setup guide) opens that domain's
+    // Sending dialog. Read from the URL directly so the page stays static.
+    useEffect(() => {
+        const id = new URLSearchParams(window.location.search).get("sending");
+        const target = id ? domains.find((d) => d.id === id) : undefined;
+        if (!target) return;
+        setConfiguring(target);
+        router.replace("/settings/domains");
+    }, [domains, router]);
+
+
+    async function handleDelete(domain: Domain) {
+        const ok = await confirm({
+            title: `Remove ${domain.name}?`,
+            description: "New mail for this domain will be rejected and its addresses are unassigned. Messages already received are kept.",
+            confirmLabel: "Remove domain",
+            destructive: true,
+        });
+        if (!ok) return;
+
+        try {
+            await MailServiceAPI.deleteDomain(domain.id);
+            await refreshDomains();
+            toast({ title: `${domain.name} removed` });
+        } catch (err) {
+            toast({ title: "Couldn't remove domain", description: errorMessage(err), tone: "error" });
+        }
+    }
+
+    async function handleRotate(domain: Domain) {
+        const ok = await confirm({
+            title: `Rotate the secret for ${domain.name}?`,
+            description: "The current secret stops working immediately. Update HMAC_KEY in your Cloudflare worker right after.",
+            confirmLabel: "Rotate secret",
+            destructive: true,
+        });
+        if (!ok) return;
+
+        try {
+            await MailServiceAPI.updateDomain(domain.id, { hmac_secret: generateSecret() });
+            await refreshDomains();
+            toast({ title: "Secret rotated", description: "Update HMAC_KEY in the worker now." });
+            router.push(guideFor(domain, "#secrets"));
+        } catch (err) {
+            toast({ title: "Couldn't rotate secret", description: errorMessage(err), tone: "error" });
+        }
+    }
+
+    if (!isAdmin) {
+        return (
+            <EmptyState
+                icon={ShieldOff}
+                title="Administrators only"
+                description="Domains are set up by an administrator. Ask one to add an address for you."
+            />
+        );
+    }
+
+    return (
+        <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[13px] text-muted-foreground">
+                    {`${domains.length} ${domains.length === 1 ? "domain" : "domains"}. Give people addresses on them in Admin.`}
+                </p>
+                <Button onClick={() => setAdding(true)}>
+                    <Plus />
+                    Add domain
+                </Button>
+            </div>
+
+            {!isLoading && domains.length === 0 ? (
+                <div className="rounded-lg border">
+                    <EmptyState
+                        icon={Globe}
+                        title="No domains yet"
+                        description="Add a domain you own, then route its mail through Cloudflare to start receiving."
+                        action={<Button onClick={() => setAdding(true)}><Plus />Add domain</Button>}
+                    />
+                </div>
+            ) : (
+                <div className="divide-y rounded-lg border">
+                    {domains.map((domain) => (
+                        <div key={domain.id} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center">
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="truncate text-[13px] font-medium">{domain.name}</span>
+                                    <Badge variant="success">Receiving</Badge>
+                                    {canSend(domain)
+                                        ? <Badge variant="outline">Sends via {providerLabel(domain.outbound_provider)}</Badge>
+                                        : <Badge variant="outline">Internal mail only</Badge>}
+                                </div>
+                                <p className="text-xs text-muted-foreground">Added {formatDate(domain.created_at)}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <Link href={guideFor(domain)} className={buttonStyles({ variant: "outline", size: "sm" })}>
+                                    <Rocket />
+                                    Setup guide
+                                </Link>
+                                <Button variant="outline" size="sm" onClick={() => setConfiguring(domain)}>
+                                    <Settings2 />
+                                    Sending
+                                </Button>
+                                <Menu
+                                    trigger={
+                                        <Button variant="ghost" size="icon-sm" aria-label={`More actions for ${domain.name}`}>
+                                            <MoreHorizontal />
+                                        </Button>
+                                    }
+                                >
+                                    <MenuItem icon={RefreshCw} onSelect={() => handleRotate(domain)}>Rotate secret</MenuItem>
+                                    <MenuSeparator />
+                                    <MenuItem icon={Trash2} destructive onSelect={() => handleDelete(domain)}>Remove domain</MenuItem>
+                                </Menu>
+                            </div>
+                        </div>
+                    ))}
+                    {isLoading && domains.length === 0 && (
+                        <div className="flex justify-center p-8 text-muted-foreground">
+                            <Loader2 className="h-5 w-5 animate-spin" />
+                        </div>
+                    )}
+                </div>
+            )}
+
+            <AddDomainDialog
+                open={adding}
+                onClose={() => setAdding(false)}
+                onAdded={async (domain) => {
+                    setAdding(false);
+                    await refreshDomains();
+                    router.push(guideFor(domain));
+                }}
+            />
+            <SendingDialog
+                domain={configuring}
+                onClose={() => setConfiguring(null)}
+                onSaved={async () => {
+                    setConfiguring(null);
+                    await refreshDomains();
+                    toast({ title: "Sending settings saved" });
+                }}
+            />
+        </div>
+    );
+}
+
+function AddDomainDialog({ open, onClose, onAdded }: {
+    open: boolean;
+    onClose: () => void;
+    onAdded: (domain: Domain) => void;
+}) {
+    const [name, setName] = useState("");
+    const [secret, setSecret] = useState("");
+    const [showSecret, setShowSecret] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const close = () => {
+        setName("");
+        setSecret("");
+        setShowSecret(false);
+        setError(null);
+        onClose();
+    };
+
+    async function handleSubmit(e: React.FormEvent) {
+        e.preventDefault();
+        setSaving(true);
+        setError(null);
+        try {
+            const domain = await MailServiceAPI.createDomain({ name: name.trim(), hmac_secret: secret || undefined });
+            setName("");
+            setSecret("");
+            onAdded(domain);
+        } catch (err) {
+            setError(errorMessage(err));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return (
+        <Dialog
+            open={open}
+            onClose={close}
+            title="Add a domain"
+            description="You'll get a signing secret to connect the domain through Cloudflare Email Routing."
+            footer={
+                <>
+                    <Button variant="ghost" onClick={close}>Cancel</Button>
+                    <Button type="submit" form="add-domain" disabled={saving || !name.trim()}>
+                        {saving && <Loader2 className="animate-spin" />}
+                        Add domain
+                    </Button>
+                </>
+            }
+        >
+            <form id="add-domain" onSubmit={handleSubmit} className="space-y-4">
+                <Field label="Domain" htmlFor="domain-name">
+                    <Input
+                        id="domain-name"
+                        placeholder="example.com"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        autoFocus
+                        autoComplete="off"
+                    />
+                </Field>
+                {showSecret ? (
+                    <Field label="Signing secret" htmlFor="domain-secret" hint="Only needed if a worker is already deployed with its own secret.">
+                        <div className="flex gap-2">
+                            <Input
+                                id="domain-secret"
+                                value={secret}
+                                onChange={(e) => setSecret(e.target.value)}
+                                placeholder="Leave empty to generate one"
+                                className="font-mono text-xs"
+                            />
+                            <Button variant="outline" size="icon" onClick={() => setSecret(generateSecret())} title="Generate" aria-label="Generate secret">
+                                <RefreshCw />
+                            </Button>
+                        </div>
+                    </Field>
+                ) : (
+                    <button type="button" onClick={() => setShowSecret(true)} className="text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
+                        Use an existing signing secret
+                    </button>
+                )}
+                {error && <FormMessage>{error}</FormMessage>}
+            </form>
+        </Dialog>
+    );
+}
+
+function SendingDialog({ domain, onClose, onSaved }: {
+    domain: Domain | null;
+    onClose: () => void;
+    onSaved: () => void;
+}) {
+    const [form, setForm] = useState<OutboundConfig & { provider: string }>({ provider: "" });
+    const [loadedFor, setLoadedFor] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    // Reset the form whenever a different domain is opened
+    if (domain && loadedFor !== domain.id) {
+        setLoadedFor(domain.id);
+        setForm({ ...(domain.outbound_config || {}), provider: domain.outbound_provider || "" });
+        setError(null);
+    }
+    if (!domain && loadedFor) setLoadedFor(null);
+
+    const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
+
+    async function handleSubmit(e: React.FormEvent) {
+        e.preventDefault();
+        if (!domain) return;
+        setSaving(true);
+        setError(null);
+        try {
+            await MailServiceAPI.updateDomain(domain.id, { outbound_provider: form.provider, outbound_config: form });
+            onSaved();
+        } catch (err) {
+            setError(errorMessage(err));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return (
+        <Dialog
+            open={!!domain}
+            onClose={onClose}
+            title="Sending"
+            description={<>Choose how mail from <span className="text-foreground">{domain?.name}</span> is delivered.</>}
+            footer={
+                <>
+                    <Button variant="ghost" onClick={onClose}>Cancel</Button>
+                    <Button type="submit" form="sending-config" disabled={saving}>
+                        {saving && <Loader2 className="animate-spin" />}
+                        Save
+                    </Button>
+                </>
+            }
+        >
+            <form id="sending-config" onSubmit={handleSubmit} className="space-y-4">
+                <Field label="Provider" htmlFor="sending-provider">
+                    <Select id="sending-provider" value={form.provider} onChange={(e) => set({ provider: e.target.value })}>
+                        {providers.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                    </Select>
+                </Field>
+
+                {form.provider === "smtp" && (
+                    <div className="space-y-4 rounded-lg border bg-muted/30 p-4">
+                        <div className="grid grid-cols-3 gap-3">
+                            <Field label="Host" htmlFor="smtp-host" className="col-span-2" hint="Your provider's relay, e.g. smtp.resend.com">
+                                <Input id="smtp-host" value={form.smtp_host || ""} onChange={(e) => set({ smtp_host: e.target.value })} placeholder="smtp.provider.com" />
+                            </Field>
+                            <Field label="Port" htmlFor="smtp-port">
+                                <Input id="smtp-port" type="number" value={form.smtp_port || ""} onChange={(e) => set({ smtp_port: parseInt(e.target.value) || undefined })} placeholder="587" />
+                            </Field>
+                        </div>
+                        <Field label="Username" htmlFor="smtp-user">
+                            <Input id="smtp-user" value={form.smtp_user || ""} onChange={(e) => set({ smtp_user: e.target.value })} autoComplete="off" />
+                        </Field>
+                        <Field label="Password" htmlFor="smtp-pass">
+                            <Input id="smtp-pass" type="password" value={form.smtp_pass || ""} onChange={(e) => set({ smtp_pass: e.target.value })} autoComplete="new-password" />
+                        </Field>
+                    </div>
+                )}
+
+                {!form.provider && (
+                    <p className="text-[13px] text-muted-foreground">
+                        Without a relay, people on this domain can still mail anyone on this server; it never leaves the
+                        server. Add an SMTP relay only to reach outside addresses.
+                    </p>
+                )}
+
+                {error && <FormMessage>{error}</FormMessage>}
+            </form>
+        </Dialog>
+    );
+}

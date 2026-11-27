@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/hdmavani/mailvault/internal/auth"
+	"github.com/hdmavani/mailvault/internal/config"
+	"github.com/hdmavani/mailvault/internal/db"
+	"github.com/hdmavani/mailvault/internal/domain"
+	"github.com/hdmavani/mailvault/internal/email"
+	httpserver "github.com/hdmavani/mailvault/internal/http"
+	"github.com/hdmavani/mailvault/internal/mailbox"
+	"github.com/hdmavani/mailvault/internal/mailstore"
+	"github.com/hdmavani/mailvault/internal/parser"
+	"github.com/hdmavani/mailvault/internal/security"
+	"github.com/hdmavani/mailvault/internal/settings"
+	"github.com/hdmavani/mailvault/internal/templates"
+	"github.com/hdmavani/mailvault/internal/user"
+	"github.com/hdmavani/mailvault/pkg/logger"
+)
+
+// version is set at build time: go build -ldflags "-X main.version=v1.2.3"
+var version = "dev"
+
+func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
+		fmt.Println(version)
+		return
+	}
+
+	// Load configuration
+	configPath := os.Getenv("CONFIG_PATH")
+	if configPath == "" {
+		configPath = "configs/maild.yaml"
+	}
+
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Initialize logger
+	log := logger.New(cfg.Logger.Level)
+	log.Info("mail service daemon starting", "version", version)
+
+	// Initialize database
+	database, err := db.New(cfg.Database.Type, cfg.Database.DSN)
+	if err != nil {
+		log.Error("failed to initialize database", "error", err)
+		os.Exit(1)
+	}
+	defer database.Close()
+	log.Info("database initialized", "type", cfg.Database.Type)
+
+	// Initialize email repository
+	emailRepo := email.NewRepository(database.DB)
+
+	// Mail received before headers were decoded at ingest still holds raw
+	// RFC 2047 encoded-words; decode it so lists and search show real text
+	if n, err := emailRepo.DecodeStoredHeaders(context.Background(), parser.DecodeHeader); err != nil {
+		log.Error("failed to decode stored email headers", "error", err)
+	} else if n > 0 {
+		log.Info("decoded stored email headers", "count", n)
+	}
+
+	// Initialize mail store
+	mailStore := mailstore.New(cfg.Storage.Root)
+	log.Info("mail store initialized", "root", cfg.Storage.Root)
+
+	// Initialize Cloudflare IP checker
+	cfIPChecker, err := security.NewCloudflareIPChecker(cfg.Security.CloudflareIPs, cfg.Security.TrustedProxies)
+	if err != nil {
+		log.Error("failed to initialize Cloudflare IP checker", "error", err)
+		os.Exit(1)
+	}
+	log.Info("cloudflare IP checker initialized", "ip_count", len(cfg.Security.CloudflareIPs))
+
+	// Initialize HMAC verifier
+	hmacVerifier := security.NewHMACVerifier(cfg.Security.TimestampSkewSecs)
+	log.Info("hmac verifier initialized", "skew_secs", cfg.Security.TimestampSkewSecs)
+
+	// Initialize user repository
+	userRepo := user.NewRepository(database)
+
+	// Initialize domain repository
+	domainRepo := domain.NewRepository(database)
+
+	// Initialize settings repository
+	settingsRepo := settings.NewRepository(database)
+
+	// Initialize mailbox repository (which account reads which address)
+	mailboxRepo := mailbox.NewRepository(database)
+
+	// Initialize template repository
+	templateRepo := templates.NewRepository(database)
+
+	// Without an admin nobody can manage accounts; say how to create one
+	if admins, err := userRepo.CountActiveAdmins(context.Background()); err == nil && admins == 0 {
+		log.Warn("no active admin account; create one with: create-admin -username <name> -password <password>")
+	}
+
+	// Initialize auth service
+	authService := auth.NewService(userRepo, cfg)
+
+	// Create HTTP server
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, authService, mailStore, cfIPChecker, hmacVerifier)
+
+	// Start HTTP server in goroutine
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.Start()
+	}()
+
+	// Setup signal handling for graceful shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+
+	// Wait for shutdown signal or server error
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			log.Error("server error", "error", err)
+			os.Exit(1)
+		}
+	case sig := <-sigChan:
+		log.Info("received shutdown signal", "signal", sig)
+
+		// Graceful shutdown with timeout
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		if err := server.Shutdown(ctx); err != nil {
+			log.Error("server shutdown error", "error", err)
+			os.Exit(1)
+		}
+
+		log.Info("server shutdown complete")
+	}
+}

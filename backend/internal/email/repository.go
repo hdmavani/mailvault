@@ -1,0 +1,570 @@
+package email
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Repository handles email metadata database operations
+type Repository struct {
+	db *sql.DB
+}
+
+// parseTime tries to parse time from string using multiple formats
+func parseTime(s string) time.Time {
+	if s == "" {
+		return time.Time{}
+	}
+	// Try RFC3339
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	// Try standard SQLite layout (2006-01-02 15:04:05)
+	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil {
+		return t
+	}
+	// Try the legacy format seen in DB (2006-01-02 15:04:05 -0700 -0700)
+	// It seems to be Go's default String() format which is "2006-01-02 15:04:05.999999999 -0700 MST"
+	// The sample was "2026-01-10 00:20:16 -0600 -0600" (MST is -0600?)
+	if t, err := time.Parse("2006-01-02 15:04:05 -0700 -0700", s); err == nil {
+		return t
+	}
+	// Try basic space separated
+	if t, err := time.Parse("2006-01-02 15:04:05 -0700 MST", s); err == nil {
+		return t
+	}
+
+	return time.Time{}
+}
+
+// NewRepository creates a new email repository
+func NewRepository(db *sql.DB) *Repository {
+	return &Repository{db: db}
+}
+
+// Insert stores email metadata in the database
+func (r *Repository) Insert(ctx context.Context, email *Email) error {
+	// Serialize recipients and flags as JSON
+	recipientsJSON, err := json.Marshal(email.Recipients)
+	if err != nil {
+		return fmt.Errorf("failed to marshal recipients: %w", err)
+	}
+
+	flagsJSON, err := json.Marshal(email.Flags)
+	if err != nil {
+		return fmt.Errorf("failed to marshal flags: %w", err)
+	}
+
+	// Insert domain logic removed: Domains must be pre-configured and validated by inbound handler.
+	// The inbound handler already checks if the domain exists before verifying HMAC.
+
+	// Insert email
+	_, err = r.db.ExecContext(ctx, `
+		INSERT INTO emails (
+			id, owner_id, domain, mailbox, message_id, upstream_message_id, sender, recipients,
+			subject, received_at, file_path, size_bytes, flags
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`,
+		email.ID,
+		email.OwnerID,
+		email.Domain,
+		email.Mailbox,
+		email.MessageID,
+		email.UpstreamMessageID,
+		email.Sender,
+		string(recipientsJSON),
+		email.Subject,
+		email.ReceivedAt,
+		email.FilePath,
+		email.SizeBytes,
+		string(flagsJSON),
+	)
+
+	if err != nil {
+		return fmt.Errorf("failed to insert email: %w", err)
+	}
+
+	return nil
+}
+
+// GetByID retrieves an email by its ID
+func (r *Repository) GetByID(ctx context.Context, id string) (*Email, error) {
+	var email Email
+	var recipientsJSON, flagsJSON string
+
+	var receivedAtStr, createdAtStr string
+	err := r.db.QueryRowContext(ctx, `
+		SELECT id, owner_id, domain, mailbox, message_id, COALESCE(upstream_message_id, ''), sender, recipients,
+		       subject, received_at, file_path, size_bytes, flags, created_at
+		FROM emails
+		WHERE id = ?
+	`, id).Scan(
+		&email.ID,
+		&email.OwnerID,
+		&email.Domain,
+		&email.Mailbox,
+		&email.MessageID,
+		&email.UpstreamMessageID,
+		&email.Sender,
+		&recipientsJSON,
+		&email.Subject,
+		&receivedAtStr,
+		&email.FilePath,
+		&email.SizeBytes,
+		&flagsJSON,
+		&createdAtStr,
+	)
+
+	if err == sql.ErrNoRows {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to get email: %w", err)
+	}
+
+	// Parse timestamps
+	email.ReceivedAt = parseTime(receivedAtStr)
+	email.CreatedAt = parseTime(createdAtStr)
+
+	// Deserialize JSON fields
+	if err := json.Unmarshal([]byte(recipientsJSON), &email.Recipients); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal recipients: %w", err)
+	}
+	if err := json.Unmarshal([]byte(flagsJSON), &email.Flags); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal flags: %w", err)
+	}
+
+	return &email, nil
+}
+
+// GetVisible retrieves an email only if the viewer may read it. Messages
+// the viewer can't see are reported as ErrNotFound so their IDs can't be probed.
+func (r *Repository) GetVisible(ctx context.Context, id string, v Viewer) (*Email, error) {
+	email, err := r.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !v.CanSee(email) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return email, nil
+}
+
+const (
+	isDeleted   = `e.flags LIKE '%"deleted"%'`
+	notDeleted  = `e.flags NOT LIKE '%"deleted"%'`
+	notArchived = `e.flags NOT LIKE '%"archived"%'`
+	isArchived  = `(e.mailbox = 'archive' OR e.flags LIKE '%"archived"%')` // 'archive' mailbox is the legacy form
+	notRead     = `e.flags NOT LIKE '%"read"%'`
+)
+
+// scope builds the FROM ... WHERE part of a listing for filters. ok is false
+// when the viewer can see nothing at all.
+func scope(filters Filters) (from string, args []interface{}, ok bool) {
+	from = " FROM emails e"
+
+	// Every listing is scoped to the viewer; admins may narrow it to one account
+	where := []string{}
+	switch {
+	case !filters.Viewer.All:
+		if filters.Viewer.UserID == "" {
+			return "", nil, false
+		}
+		where = append(where, "e.owner_id = ?")
+		args = append(args, filters.Viewer.UserID)
+	case filters.OwnerID != "":
+		where = append(where, "e.owner_id = ?")
+		args = append(args, filters.OwnerID)
+	case filters.Personal:
+		where = append(where, "e.owner_id IN (?, '')")
+		args = append(args, filters.Viewer.UserID)
+	}
+
+	// If filtering by DomainID, we need to join with domains table
+	if filters.DomainID != "" {
+		from += " JOIN domains d ON e.domain = d.name"
+		where = append(where, "d.id = ?")
+		args = append(args, filters.DomainID)
+	}
+
+	switch filters.Folder {
+	case FolderSent:
+		where = append(where, "e.mailbox = 'sent'", notDeleted)
+	case FolderDrafts:
+		where = append(where, "e.mailbox = 'drafts'", notDeleted)
+	case FolderArchive:
+		where = append(where, isArchived, notDeleted)
+	case FolderTrash:
+		where = append(where, isDeleted)
+	default: // inbox
+		where = append(where, "e.mailbox NOT IN ('sent', 'drafts', 'archive')", notArchived, notDeleted)
+	}
+
+	if filters.Unread {
+		where = append(where, notRead)
+	}
+
+	// Handle Search Query
+	if filters.Query != "" {
+		// Simple case-insensitive match on subject, sender, or recipients
+		where = append(where, "(LOWER(e.subject) LIKE LOWER(?) OR LOWER(e.sender) LIKE LOWER(?) OR LOWER(e.recipients) LIKE LOWER(?))")
+		searchPattern := "%" + filters.Query + "%"
+		args = append(args, searchPattern, searchPattern, searchPattern)
+	}
+
+	return from + " WHERE " + strings.Join(where, " AND "), args, true
+}
+
+// List retrieves emails with pagination and filters
+func (r *Repository) List(ctx context.Context, filters Filters, limit, offset int) ([]*Email, int, error) {
+	from, args, ok := scope(filters)
+	if !ok {
+		return []*Email{}, 0, nil
+	}
+
+	query := `SELECT e.id, e.owner_id, e.domain, e.mailbox, e.message_id, e.sender, e.recipients,
+	                 e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at` + from
+	countQuery := "SELECT COUNT(*)" + from
+	countArgs := append([]interface{}{}, args...)
+
+	// Order by received_at DESC
+	query += " ORDER BY e.received_at DESC LIMIT ? OFFSET ?"
+	args = append(args, limit, offset)
+
+	// Execute query
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to query emails: %w", err)
+	}
+	defer rows.Close()
+
+	// Scan results
+	emails := []*Email{}
+	for rows.Next() {
+		var email Email
+		var recipientsJSON, flagsJSON string
+		var receivedAtStr, createdAtStr string
+
+		err := rows.Scan(
+			&email.ID,
+			&email.OwnerID,
+			&email.Domain,
+			&email.Mailbox,
+			&email.MessageID,
+			&email.Sender,
+			&recipientsJSON,
+			&email.Subject,
+			&receivedAtStr,
+			&email.FilePath,
+			&email.SizeBytes,
+			&flagsJSON,
+			&createdAtStr,
+		)
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to scan email: %w", err)
+		}
+
+		// Parse timestamps
+		email.ReceivedAt = parseTime(receivedAtStr)
+		email.CreatedAt = parseTime(createdAtStr)
+
+		// Deserialize JSON fields
+		if err := json.Unmarshal([]byte(recipientsJSON), &email.Recipients); err != nil {
+			return nil, 0, fmt.Errorf("failed to unmarshal recipients: %w", err)
+		}
+		if err := json.Unmarshal([]byte(flagsJSON), &email.Flags); err != nil {
+			return nil, 0, fmt.Errorf("failed to unmarshal flags: %w", err)
+		}
+
+		emails = append(emails, &email)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("rows iteration error: %w", err)
+	}
+
+	var total int
+	err = r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to count emails: %w", err)
+	}
+
+	return emails, total, nil
+}
+
+// UpdateFlags updates the flags for an email
+func (r *Repository) UpdateFlags(ctx context.Context, id string, flags []string) error {
+	flagsJSON, err := json.Marshal(flags)
+	if err != nil {
+		return fmt.Errorf("failed to marshal flags: %w", err)
+	}
+
+	result, err := r.db.ExecContext(ctx,
+		"UPDATE emails SET flags = ? WHERE id = ?",
+		string(flagsJSON), id,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update flags: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+
+	if rowsAffected == 0 {
+		return fmt.Errorf("email not found: %s", id)
+	}
+
+	return nil
+}
+
+// UpdateUpstreamID updates the upstream message ID for an email
+func (r *Repository) UpdateUpstreamID(ctx context.Context, id, upstreamID string) error {
+	result, err := r.db.ExecContext(ctx,
+		"UPDATE emails SET upstream_message_id = ? WHERE id = ?",
+		upstreamID, id,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update upstream id: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+
+	if rowsAffected == 0 {
+		return fmt.Errorf("email not found: %s", id)
+	}
+
+	return nil
+}
+
+// MarkRead adds the "read" flag to an email
+func (r *Repository) MarkRead(ctx context.Context, id string) error {
+	// First get current flags
+	email, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	// Check if already read
+	for _, flag := range email.Flags {
+		if flag == "read" {
+			return nil
+		}
+	}
+
+	// Add read flag
+	newFlags := append(email.Flags, "read")
+	return r.UpdateFlags(ctx, id, newFlags)
+}
+
+// MarkUnread clears the "read" flag (and the legacy "seen") so the message
+// shows as new again
+func (r *Repository) MarkUnread(ctx context.Context, id string) error {
+	email, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	newFlags := []string{}
+	for _, flag := range email.Flags {
+		if flag != "read" && flag != "seen" {
+			newFlags = append(newFlags, flag)
+		}
+	}
+	if len(newFlags) == len(email.Flags) {
+		return nil
+	}
+	return r.UpdateFlags(ctx, id, newFlags)
+}
+
+// CountUnread counts the messages matching filters that haven't been read
+func (r *Repository) CountUnread(ctx context.Context, filters Filters) (int, error) {
+	filters.Unread = true
+	from, args, ok := scope(filters)
+	if !ok {
+		return 0, nil
+	}
+
+	var n int
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*)"+from, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("failed to count unread emails: %w", err)
+	}
+	return n, nil
+}
+
+// MarkDeleted marks an email as deleted by adding the "deleted" flag
+func (r *Repository) MarkDeleted(ctx context.Context, id string) error {
+	// First get current flags
+	email, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	// Check if already deleted
+	for _, flag := range email.Flags {
+		if flag == "deleted" {
+			return nil
+		}
+	}
+
+	// Add deleted flag
+	newFlags := append(email.Flags, "deleted")
+	return r.UpdateFlags(ctx, id, newFlags)
+}
+
+// Archive moves an email to the archive by flagging it. The mailbox column is
+// left alone so the original recipient address survives for replies.
+func (r *Repository) Archive(ctx context.Context, id string) error {
+	email, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	for _, flag := range email.Flags {
+		if flag == "archived" {
+			return nil
+		}
+	}
+
+	return r.UpdateFlags(ctx, id, append(email.Flags, "archived"))
+}
+
+// Restore moves an email back to its folder by clearing the "deleted" and
+// "archived" flags
+func (r *Repository) Restore(ctx context.Context, id string) error {
+	// First get current flags
+	email, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+
+	// Filter out "deleted" and "archived" flags
+	newFlags := []string{}
+	for _, flag := range email.Flags {
+		if flag != "deleted" && flag != "archived" {
+			newFlags = append(newFlags, flag)
+		}
+	}
+
+	flagsJSON, err := json.Marshal(newFlags)
+	if err != nil {
+		return fmt.Errorf("failed to marshal flags: %w", err)
+	}
+
+	// Mail archived before archiving became a flag lives in the 'archive' mailbox
+	mailbox := email.Mailbox
+	if mailbox == "archive" {
+		mailbox = "inbox"
+	}
+
+	_, err = r.db.ExecContext(ctx,
+		"UPDATE emails SET flags = ?, mailbox = ? WHERE id = ?",
+		string(flagsJSON), mailbox, id,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to restore email: %w", err)
+	}
+
+	return nil
+}
+
+// DecodeStoredHeaders rewrites senders, subjects and recipients that were
+// stored as raw RFC 2047 encoded-words ("=?UTF-8?B?...?=") using decode, and
+// returns how many messages changed. Safe to run repeatedly.
+func (r *Repository) DecodeStoredHeaders(ctx context.Context, decode func(string) string) (int, error) {
+	type stored struct {
+		id, sender, subject, recipients string
+	}
+
+	// Collect first: the single SQLite connection can't update while a cursor is open
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, COALESCE(sender, ''), COALESCE(subject, ''), COALESCE(recipients, '[]')
+		FROM emails
+		WHERE sender LIKE '%=?%' OR subject LIKE '%=?%' OR recipients LIKE '%=?%'`)
+	if err != nil {
+		return 0, fmt.Errorf("failed to find encoded headers: %w", err)
+	}
+	var pending []stored
+	for rows.Next() {
+		var s stored
+		if err := rows.Scan(&s.id, &s.sender, &s.subject, &s.recipients); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("failed to scan email: %w", err)
+		}
+		pending = append(pending, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("rows iteration error: %w", err)
+	}
+
+	changed := 0
+	for _, s := range pending {
+		var recipients []string
+		if err := json.Unmarshal([]byte(s.recipients), &recipients); err != nil {
+			recipients = nil
+		}
+		for i, rcpt := range recipients {
+			recipients[i] = decode(rcpt)
+		}
+		recipientsJSON, err := json.Marshal(recipients)
+		if err != nil {
+			return changed, fmt.Errorf("failed to marshal recipients: %w", err)
+		}
+
+		sender, subject := decode(s.sender), decode(s.subject)
+		if sender == s.sender && subject == s.subject && string(recipientsJSON) == s.recipients {
+			continue // nothing decodable, e.g. an unsupported charset
+		}
+
+		if _, err := r.db.ExecContext(ctx,
+			"UPDATE emails SET sender = ?, subject = ?, recipients = ? WHERE id = ?",
+			sender, subject, string(recipientsJSON), s.id,
+		); err != nil {
+			return changed, fmt.Errorf("failed to update headers: %w", err)
+		}
+		changed++
+	}
+
+	return changed, nil
+}
+
+// ClaimMailbox gives an account the mail an address received while no one
+// held it. Mail that already belongs to someone is left alone.
+func (r *Repository) ClaimMailbox(ctx context.Context, address, ownerID string) error {
+	_, err := r.db.ExecContext(ctx,
+		"UPDATE emails SET owner_id = ? WHERE owner_id = '' AND LOWER(mailbox) = LOWER(?)",
+		ownerID, address,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to claim mail: %w", err)
+	}
+	return nil
+}
+
+// Delete permanently removes an email from the database
+func (r *Repository) Delete(ctx context.Context, id string) error {
+	result, err := r.db.ExecContext(ctx, "DELETE FROM emails WHERE id = ?", id)
+	if err != nil {
+		return fmt.Errorf("failed to delete email: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to get rows affected: %w", err)
+	}
+
+	if rowsAffected == 0 {
+		return fmt.Errorf("email not found: %s", id)
+	}
+
+	return nil
+}

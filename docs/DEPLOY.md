@@ -1,0 +1,380 @@
+# Deploying MailService
+
+A runbook that a person or an AI agent can follow from top to bottom to install, upgrade or roll
+back MailService on a Linux server. Every command is meant to be run as written, after setting
+the variables in [Inputs](#inputs).
+
+> **Agents:** if `DEPLOYMENT.local.md` exists at the repository root, it describes this
+> operator's own server (host, paths, ports, deploy script). Follow it instead of this
+> generic layout wherever the two differ, and never copy its contents into tracked files.
+
+## How it fits together
+
+```
+Sender → Cloudflare MX → Email Worker (one per domain) ──HTTPS + HMAC──┐
+                                                                       ▼
+Browser ──HTTPS──► nginx ─┬─ /api/*, /health ─► maild      127.0.0.1:9876 ─► SQLite + .eml files
+                          └─ everything else ─► dashboard  127.0.0.1:9877
+```
+
+The server opens **no mail ports**. Mail model:
+
+- **Receiving** goes only through Cloudflare Email Routing and the Worker (Steps 8–9).
+- **Sending** to outside addresses goes only through the operator's own **SMTP provider**, whose
+  credentials are set per domain (Step 10). MailService never delivers to the internet directly.
+- **Mail between addresses on this server** is stored straight into the recipient's inbox and
+  needs no SMTP provider.
+
+## Rules for agents
+
+**Do:**
+- Prefer a tagged [GitHub Release](#a-install-from-a-release) over building on the server.
+- Back up before an upgrade ([Upgrade](#upgrade)), and confirm each step with its check.
+- Generate secrets on the server (`openssl rand -hex 32`) and keep them in files mode `600`.
+
+**Don't:**
+- Commit, print to logs, or paste into chat any secret (`jwt_secret`, HMAC secrets, SMTP passwords).
+  Hand the first admin password to the operator privately, once.
+- Open ports 25/465/587, or bind maild or the dashboard to a public interface. Only nginx listens publicly.
+- Change `security.trusted_proxies` unless nginx runs on a different host than maild.
+- Delete `mail.db` or the mailstore. The `.eml` files are the source of truth.
+- Overwrite an existing install without asking. Check first with `systemctl status maild`.
+
+**Hand these to a human:** `wrangler login` or a Cloudflare API token, DNS changes, enabling
+Email Routing, the **SMTP credentials** for sending (ask the operator; never invent, reuse or
+sign up for an account yourself), and any step that needs the operator's own credentials.
+
+## Inputs
+
+Collect these first. The rest of the runbook uses them as shell variables.
+
+```bash
+REPO=hdmavani/mailvault        # GitHub repository releases come from
+VERSION=v1.0.0                   # a tag from the Releases page
+ARCH=amd64                       # amd64 or arm64 (uname -m: x86_64 → amd64, aarch64 → arm64)
+HOST=mail.example.com            # public hostname for the dashboard and API
+MAIL_DOMAIN=example.com          # domain that receives mail (repeat Steps 7–10 per domain)
+```
+
+For sending (Step 10), the operator also supplies their SMTP provider's **host, port, username and
+password**. Ask for them when you reach that step. Without them the domain is receive-only, plus
+mail between users on this server.
+
+The server needs Linux with systemd, `sudo`, `nginx`, `curl`, `tar`, `openssl`, `sqlite3`, and
+**Node.js 20.9+** (22 recommended) for the dashboard. Go and npm are only needed when
+[building from source](#b-build-from-source).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `/opt/mailservice/releases/<version>/` | unpacked backend release (`bin/maild`, `bin/create-admin`) |
+| `/opt/mailservice/web/<version>/` | unpacked dashboard release (`server.js`) |
+| `/opt/mailservice/current`, `/opt/mailservice/web/current` | symlinks to the active versions |
+| `/etc/mailservice/maild.yaml` | configuration, mode `600`, owned by `mailservice` |
+| `/var/lib/mailservice/mail.db` | SQLite metadata (rebuildable from the `.eml` files) |
+| `/var/lib/mailservice/mailstore/` | raw `.eml` files, the source of truth |
+| `/var/backups/mailservice/` | backups taken before upgrades |
+
+## Fresh install
+
+### 1. System user and directories
+
+```bash
+sudo useradd --system --home /var/lib/mailservice --shell /usr/sbin/nologin mailservice || true
+sudo install -d -o mailservice -g mailservice -m 750 /var/lib/mailservice /var/lib/mailservice/mailstore
+sudo install -d -o root -g mailservice -m 750 /etc/mailservice
+sudo install -d -m 755 /opt/mailservice/releases /opt/mailservice/web
+sudo install -d -m 700 /var/backups/mailservice
+```
+
+### 2. Get the software
+
+#### A. Install from a release
+
+Each release has `mailservice-<version>-linux-<arch>.tar.gz` (maild, create-admin, example
+configs, the Worker), `mailservice-web-<version>.tar.gz` (the dashboard, built for same-origin
+use on any hostname), and `SHA256SUMS`.
+
+```bash
+cd "$(mktemp -d)"
+base="https://github.com/$REPO/releases/download/$VERSION"
+curl -fLO "$base/mailservice-$VERSION-linux-$ARCH.tar.gz"
+curl -fLO "$base/mailservice-web-$VERSION.tar.gz"
+curl -fLO "$base/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS     # must print OK for both files
+
+sudo tar -xzf "mailservice-$VERSION-linux-$ARCH.tar.gz" -C /opt/mailservice/releases
+sudo mv "/opt/mailservice/releases/mailservice-$VERSION-linux-$ARCH" "/opt/mailservice/releases/$VERSION"
+sudo tar -xzf "mailservice-web-$VERSION.tar.gz" -C /opt/mailservice/web
+sudo mv "/opt/mailservice/web/mailservice-web-$VERSION" "/opt/mailservice/web/$VERSION"
+
+sudo ln -sfn "/opt/mailservice/releases/$VERSION" /opt/mailservice/current
+sudo ln -sfn "/opt/mailservice/web/$VERSION" /opt/mailservice/web/current
+/opt/mailservice/current/bin/maild -version        # check: prints $VERSION
+```
+
+#### B. Build from source
+
+Use this only when no release fits (for example an unreleased commit). It needs Go (the version
+in `backend/go.mod`) and npm.
+
+```bash
+git clone "https://github.com/$REPO.git" /tmp/mailservice-src && cd /tmp/mailservice-src
+VERSION=$(git describe --tags --always)
+out="/opt/mailservice/releases/$VERSION"; web="/opt/mailservice/web/$VERSION"
+(cd backend && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o bin/maild ./cmd/maild \
+             && CGO_ENABLED=0 go build -trimpath -o bin/create-admin ./cmd/create-admin)
+sudo install -d "$out/bin" "$out/configs" "$out/worker"
+sudo cp backend/bin/maild backend/bin/create-admin "$out/bin/"
+sudo cp backend/configs/*.example* "$out/configs/"; sudo cp worker/index.js worker/wrangler.toml "$out/worker/"
+(cd frontend && npm ci && NEXT_PUBLIC_API_URL= NEXT_OUTPUT=standalone npm run build)
+sudo install -d "$web/.next" && sudo cp -a frontend/.next/standalone/. "$web/" && sudo cp -a frontend/.next/static "$web/.next/static"
+sudo ln -sfn "$out" /opt/mailservice/current && sudo ln -sfn "$web" /opt/mailservice/web/current
+```
+
+`NEXT_PUBLIC_API_URL=` (empty) makes the dashboard call `/api` on its own origin. Leave it
+empty when nginx serves both, as below.
+
+### 3. Configure maild
+
+```bash
+sudo cp /opt/mailservice/current/configs/maild.example.yaml /etc/mailservice/maild.yaml
+secret=$(openssl rand -hex 32)
+sudo sed -i \
+  -e "s|CHANGE_ME_RUN_openssl_rand_hex_32|$secret|" \
+  -e 's|root: "./mailstore"|root: "/var/lib/mailservice/mailstore"|' \
+  -e 's|dsn: "file:./mail.db?mode=rwc&_journal_mode=WAL"|dsn: "file:/var/lib/mailservice/mail.db?mode=rwc\&_journal_mode=WAL"|' \
+  /etc/mailservice/maild.yaml
+unset secret
+sudo chown root:mailservice /etc/mailservice/maild.yaml && sudo chmod 640 /etc/mailservice/maild.yaml
+sudo grep -nE 'CHANGE_ME|\./' /etc/mailservice/maild.yaml   # check: prints nothing
+```
+
+maild refuses to start while `jwt_secret` is still the placeholder. Keep `host: "127.0.0.1"` and
+`port: 9876`. The nginx config and the dashboard expect them.
+
+### 4. Services
+
+```bash
+sudo tee /etc/systemd/system/maild.service >/dev/null <<'EOF'
+[Unit]
+Description=MailService daemon (maild)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mailservice
+Group=mailservice
+WorkingDirectory=/var/lib/mailservice
+Environment=CONFIG_PATH=/etc/mailservice/maild.yaml
+ExecStart=/opt/mailservice/current/bin/maild
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mailservice
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo tee /etc/systemd/system/mailservice-web.service >/dev/null <<'EOF'
+[Unit]
+Description=MailService dashboard
+After=network-online.target maild.service
+
+[Service]
+User=mailservice
+Group=mailservice
+WorkingDirectory=/opt/mailservice/web/current
+Environment=NODE_ENV=production
+Environment=HOSTNAME=127.0.0.1
+Environment=PORT=9877
+ExecStart=/usr/bin/env node server.js
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now maild mailservice-web
+curl -fsS http://127.0.0.1:9876/health                     # check: {"status":"ok"}
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9877/login   # check: 200
+```
+
+If maild doesn't start, read `sudo journalctl -u maild -n 50`. It fails loudly with the reason.
+
+### 5. nginx and TLS
+
+```bash
+sudo cp /opt/mailservice/current/configs/nginx.conf.example /etc/nginx/sites-available/mailservice
+sudo sed -i "s/mail\.example\.com/$HOST/g" /etc/nginx/sites-available/mailservice
+sudo ln -sfn /etc/nginx/sites-available/mailservice /etc/nginx/sites-enabled/mailservice
+```
+
+Then get a certificate for `$HOST`: either `sudo certbot --nginx -d "$HOST"`, or, when the
+hostname is proxied by Cloudflare, a Cloudflare Origin Certificate with SSL mode **Full
+(strict)**. Point the `ssl_certificate` lines at it.
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+curl -fsS "https://$HOST/health"                                  # check: {"status":"ok"} (may be routed by your proxy)
+curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/api/me"   # check: 401 (API reachable, needs login)
+```
+
+### 6. First admin
+
+```bash
+ADMIN_PASSWORD=$(openssl rand -base64 18)
+sudo -u mailservice CONFIG_PATH=/etc/mailservice/maild.yaml \
+  /opt/mailservice/current/bin/create-admin -config /etc/mailservice/maild.yaml -username admin -password "$ADMIN_PASSWORD"
+```
+
+Give `admin` / `$ADMIN_PASSWORD` to the operator privately, then `unset ADMIN_PASSWORD`.
+They should change it after signing in at `https://$HOST`. maild logs a warning at startup for
+as long as no active admin exists.
+
+### 7. Add the mail domain
+
+In the dashboard: **Settings → Domains → Add**. Or with the API:
+
+```bash
+read -rsp 'admin password: ' PW; echo
+TOKEN=$(curl -fsS "https://$HOST/api/login" -H 'Content-Type: application/json' \
+  -d "{\"username\":\"admin\",\"password\":\"$PW\"}" | sed -E 's/.*"token":"([^"]+)".*/\1/'); unset PW
+curl -fsS "https://$HOST/api/domains" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"name\":\"$MAIL_DOMAIN\"}"
+```
+
+The response has the domain's `hmac_secret`. The Worker signs with it in Step 8. Don't save it
+anywhere else. An admin can read it again under Settings → Domains.
+
+### 8. Email Worker (one per domain)
+
+Each Worker holds one domain's HMAC secret, so deploy one Worker per mail domain with a unique name.
+This needs Cloudflare access: an operator runs `npx wrangler login`, or provides
+`CLOUDFLARE_API_TOKEN` (with Workers Scripts: Edit permission) in the environment.
+
+```bash
+cp -r /opt/mailservice/current/worker "/tmp/worker-$MAIL_DOMAIN" && cd "/tmp/worker-$MAIL_DOMAIN"
+sed -i "s/^name = .*/name = \"mailservice-inbound-${MAIL_DOMAIN//./-}\"/" wrangler.toml
+npx wrangler deploy
+npx wrangler secret put HMAC_KEY        # paste the domain's hmac_secret from Step 7
+printf '%s' "https://$HOST/api/inbound/email" | npx wrangler secret put INBOUND_API
+```
+
+### 9. Route the domain's mail to the Worker
+
+Cloudflare dashboard → `$MAIL_DOMAIN` → **Email → Email Routing**: enable it (Cloudflare adds
+the MX and SPF records), then under **Routing rules** set **Catch-all → Send to a Worker →**
+the Worker from Step 8. This step is done by the operator in the Cloudflare dashboard.
+
+### 10. Sending: the operator's SMTP credentials
+
+Cloudflare Email Routing only receives. To send to outside addresses, each domain needs SMTP
+credentials from the operator's email provider (Resend, Brevo, Amazon SES, Mailgun, Postmark,
+or any SMTP relay):
+
+| Field | Notes |
+|---|---|
+| Host | the provider's relay, e.g. `smtp.resend.com`. Must be a public host |
+| Port | `587` (STARTTLS) or `465` (TLS). `2525` if the server's host blocks 587. Port 25 is usually blocked on VPSes |
+| Username, password | from the provider. Often an API key is the password |
+
+Before saving them, the operator **verifies `$MAIL_DOMAIN` with the provider** and adds the DNS
+records it asks for (DKIM, and SPF or a return-path record). A domain has only one SPF TXT record:
+add the provider's `include:` to the one Email Routing created
+(`v=spf1 include:_spf.mx.cloudflare.net include:<provider> ~all`), don't add a second record.
+
+Set the credentials in the dashboard: **Settings → Domains → Sending → SMTP relay** (the domain's
+setup guide links there). Or with the API, using the `TOKEN` from Step 7:
+
+```bash
+DOMAIN_ID=$(curl -fsS "https://$HOST/api/domains" -H "Authorization: Bearer $TOKEN" \
+  | python3 -c "import json,sys; print(next(d['id'] for d in json.load(sys.stdin) if d['name']=='$MAIL_DOMAIN'))")
+read -rp 'SMTP host: ' SMTP_HOST; read -rp 'SMTP port: ' SMTP_PORT
+read -rp 'SMTP username: ' SMTP_USER; read -rsp 'SMTP password: ' SMTP_PASS; echo
+python3 - "$SMTP_HOST" "$SMTP_PORT" "$SMTP_USER" "$SMTP_PASS" <<'PY' > /tmp/smtp.json
+import json, sys
+h, p, u, pw = sys.argv[1:]
+print(json.dumps({"outbound_provider": "smtp",
+                  "outbound_config": {"smtp_host": h, "smtp_port": int(p), "smtp_user": u, "smtp_pass": pw}}))
+PY
+curl -fsS -X PUT "https://$HOST/api/domains/$DOMAIN_ID" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' --data @/tmp/smtp.json -o /dev/null -w '%{http_code}\n'   # check: 200
+rm -f /tmp/smtp.json; unset SMTP_PASS
+```
+
+Host and port are checked when mail is sent, not when saved, so **verify by sending**: compose a
+message in the dashboard from an address on `$MAIL_DOMAIN` to an outside mailbox the operator can
+read. If it fails, the dashboard shows the provider's error. Look at the Domains list too: the
+domain shows **Sends via SMTP relay** instead of **Internal mail only**.
+
+### 11. Verify end to end
+
+1. Send a message from an outside mailbox to any address at `$MAIL_DOMAIN`.
+2. `sudo journalctl -u maild -n 20` shows an `inbound email received` entry, and a new `.eml`
+   file appears under `/var/lib/mailservice/mailstore/$MAIL_DOMAIN/`.
+3. The admin sees it in the dashboard. Assign addresses to users under **Admin** so they can read them.
+4. If nothing arrives, run `npx wrangler tail` in the Worker folder and see
+   [TROUBLESHOOTING-API.md](./TROUBLESHOOTING-API.md) and [DEBUGGING_DROPPED_EMAILS.md](./DEBUGGING_DROPPED_EMAILS.md).
+5. Reply to it from the dashboard: the reply reaches the outside mailbox through the SMTP provider (Step 10).
+
+## Upgrade
+
+Releases are forward-only: maild applies new database migrations at startup. **Always back up first.**
+
+```bash
+stamp=$(date +%Y%m%d-%H%M%S); dest=/var/backups/mailservice/$stamp
+sudo install -d -m 700 "$dest"
+sudo sqlite3 /var/lib/mailservice/mail.db ".backup '$dest/mail.db'"
+sudo cp /etc/mailservice/maild.yaml "$dest/"
+readlink /opt/mailservice/current     | sudo tee "$dest/previous-backend" >/dev/null
+readlink /opt/mailservice/web/current | sudo tee "$dest/previous-web" >/dev/null
+```
+
+Then repeat [Step 2](#2-get-the-software) for the new `VERSION` (it swaps the `current` symlinks) and restart:
+
+```bash
+sudo systemctl restart maild mailservice-web
+/opt/mailservice/current/bin/maild -version               # check: new version
+curl -fsS http://127.0.0.1:9876/health                    # check: {"status":"ok"}
+sudo journalctl -u maild -n 30 --no-pager                 # check: no errors after "starting"
+```
+
+The mailstore isn't copied: `.eml` files are only ever added, and the database can be rebuilt
+from them. Back it up separately (for example nightly `rsync`) as part of normal operations.
+
+## Rollback
+
+```bash
+dest=/var/backups/mailservice/<stamp>                       # the backup taken before the upgrade
+sudo systemctl stop maild mailservice-web
+sudo ln -sfn "$(cat "$dest/previous-backend")" /opt/mailservice/current
+sudo ln -sfn "$(cat "$dest/previous-web")" /opt/mailservice/web/current
+# Only if the new version ran migrations, i.e. the release notes mention a schema change:
+sudo rm -f /var/lib/mailservice/mail.db-wal /var/lib/mailservice/mail.db-shm
+sudo install -o mailservice -g mailservice -m 640 "$dest/mail.db" /var/lib/mailservice/mail.db
+sudo systemctl start maild mailservice-web
+```
+
+Restoring the database loses metadata for mail received since the backup. The `.eml` files are
+still on disk. Ask the operator before restoring.
+
+## Publishing a release (maintainers)
+
+`.github/workflows/release.yml` builds and publishes everything above when a version tag is pushed:
+
+```bash
+git tag v1.2.3 && git push origin v1.2.3     # v1.3.0-rc.1 style tags become pre-releases
+```
+
+It runs the CI checks, builds static `maild` and `create-admin` for linux/amd64 and
+linux/arm64, builds the dashboard as a standalone Node server, and attaches the archives
+and `SHA256SUMS` to a GitHub Release with generated notes.

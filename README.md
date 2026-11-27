@@ -1,0 +1,146 @@
+# Cloudflare-Based Mail Service
+
+A self-hosted, Cloudflare-fronted email management system with web dashboard.
+
+## 📬 How mail flows
+
+| | How | What you need |
+|---|---|---|
+| **Receiving** | Cloudflare Email Routing → a small Email Worker → your server | A domain on Cloudflare (free plan). No mail ports are opened on your server |
+| **Sending** | Your server → **your SMTP provider** → the recipient | SMTP credentials from a provider such as Resend, Brevo, Amazon SES, Mailgun or Postmark |
+| **Between colleagues** | Delivered straight into the recipient's inbox on the same server | Nothing: works without any SMTP provider |
+
+MailService doesn't send mail to the internet by itself, and Cloudflare Email Routing only
+receives. To reach outside addresses, an admin adds an SMTP **host, port, username and
+password** for each domain under **Settings → Domains → Sending**. Verify the domain with that
+provider and add the DNS records it gives you (SPF, DKIM), keeping a **single SPF record**:
+add the provider's `include:` to the one Email Routing created. Until a domain has SMTP set up,
+its users can still mail each other, and messages to outside addresses are refused with a clear error.
+
+[![CI](https://github.com/hdmavani/mailvault/actions/workflows/ci.yml/badge.svg)](https://github.com/hdmavani/mailvault/actions/workflows/ci.yml)
+
+## 🚀 Deploy
+
+Download a build from **[Releases](https://github.com/hdmavani/mailvault/releases)**
+(static `maild` for linux amd64/arm64 plus the dashboard) and follow
+**[docs/DEPLOY.md](./docs/DEPLOY.md)**: install, upgrade and rollback, written so a person or an
+AI agent can run it step by step.
+
+Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git push origin v1.2.3`.
+
+## 📚 Documentation
+
+- **[Project Overview](./cloudflare_based_mail_service_full_stack_project_overview.md)** - Complete architecture & design
+- **[Deploy Runbook](./docs/DEPLOY.md)** - Install, upgrade, rollback (start here)
+- **[Setup Guide](./docs/SETUP.md)** - Background on each component
+- **[CLAUDE.md](./CLAUDE.md)** - Project guidelines for AI assistants
+- **[AGENTS.md](./AGENTS.md)** - Agent roles and responsibilities
+
+## ✨ Features
+
+✅ **MVP Complete**
+- ✉️ Receive emails via Cloudflare Email Routing
+- 🔒 3-layer security (Cloudflare IP → HMAC → Timestamp)
+- 💾 Store emails as `.eml` files with SQLite metadata
+- 📖 Web dashboard for viewing emails
+- 🌐 Multi-domain support
+- 📥 Download raw `.eml` files
+- 🧭 Step-by-step Cloudflare setup guide for each domain, with its worker script and secrets
+- 📝 Message templates, inserted from the compose window
+- 🏢 Company mail: everyone gets their own addresses; admins read every mailbox
+- 📨 Mail between colleagues on hosted domains is delivered straight to their inbox, with no relay and no paid service. Sending to outside addresses uses your own SMTP credentials, set per domain
+
+## 🛠️ Tech Stack
+
+- **Backend**: Go (version in `backend/go.mod`) with SQLite (pure Go, no CGO)
+- **Edge**: Cloudflare Workers (JavaScript)
+- **Frontend**: Next.js 16 with TypeScript & Tailwind CSS
+- **Storage**: Local `.eml` files (source of truth)
+
+## 📦 Structure
+
+```
+mail-service/
+├── backend/            # Go Backend
+│   ├── cmd/maild/      # Binary entrypoint
+│   ├── internal/       # Backend application code
+│   ├── pkg/            # Reusable utilities
+│   ├── configs/        # Configuration files
+│   ├── go.mod
+│   └── go.sum
+├── frontend/           # Next.js Dashboard
+├── worker/             # Cloudflare Email Worker
+├── scripts/            # Deployment scripts
+└── docs/               # Documentation
+```
+
+## 🔧 Development
+
+### Backend
+```bash
+cd backend
+
+# Build
+go build -o bin/maild ./cmd/maild
+
+# Run locally
+./bin/maild
+
+# Configuration
+cp configs/maild.example.yaml configs/maild.yaml
+# Edit configs/maild.yaml with your settings
+```
+
+### Frontend
+```bash
+cd frontend
+
+# Install
+npm install
+
+# Development
+npm run dev
+
+# Production build
+npm run build
+npm start
+```
+
+### User Management
+Create the first admin from the command line; everything after that happens in the dashboard: domains under **Settings → Domains**, accounts and their addresses under **Admin**.
+```bash
+cd backend/
+go build -o create-admin ./cmd/create-admin
+./create-admin -config ./configs/maild.yaml -username admin1 -password "<a strong password>"
+```
+
+Each account is given one or more addresses (`alice@example.com`, `sales@example.com`) and reads and sends only as those. Several people can share a domain. Admins read every mailbox and can send as any address on a configured domain. Mail for an address no one holds is still stored; admins see it, and it moves to whoever is given that address first. Removing an address, or deleting an account, never hands that person's existing mail to someone else.
+
+### Cloudflare Worker
+The dashboard walks through this for each domain (**Settings → Domains → Setup guide**): DNS records, the worker script, its two secrets and the routing rule. Each domain has its own signing secret, so each gets its own worker. From the command line:
+```bash
+cd worker
+
+# Configure secrets
+wrangler secret put HMAC_KEY
+wrangler secret put INBOUND_API
+
+# Deploy
+wrangler deploy
+```
+
+## 🔐 Security
+
+- HMAC secrets are randomly generated (32+ bytes)
+- Unique secrets per domain for isolation
+- Config files excluded from Git
+- Backend behind HTTPS reverse proxy
+- CORS configured for frontend access
+
+## 🌟 Getting Started
+
+See **[docs/DEPLOY.md](./docs/DEPLOY.md)** to deploy, and **[docs/SETUP.md](./docs/SETUP.md)** for background on each component.
+
+## 📄 License
+
+MIT

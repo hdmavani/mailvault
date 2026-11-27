@@ -1,0 +1,227 @@
+package inbound
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/hdmavani/mailvault/internal/config"
+	"github.com/hdmavani/mailvault/internal/domain"
+	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/mailstore"
+	"github.com/hdmavani/mailvault/internal/parser"
+	"github.com/hdmavani/mailvault/internal/security"
+	"github.com/hdmavani/mailvault/pkg/logger"
+)
+
+// OwnerFunc returns the account that reads mail for an address, or "" when
+// no one holds it. Such mail is still stored; only admins see it.
+type OwnerFunc func(ctx context.Context, address string) (string, error)
+
+// Handler processes inbound emails from Cloudflare worker
+type Handler struct {
+	config       *config.Config
+	logger       *logger.Logger
+	emailRepo    *email.Repository
+	domainRepo   *domain.Repository
+	mailStore    *mailstore.Store
+	parseHeaders func(string) (*parser.Headers, error)
+	hmacVerifier *security.HMACVerifier
+	ownerOf      OwnerFunc
+}
+
+// NewHandler creates a new inbound email handler
+func NewHandler(
+	cfg *config.Config,
+	log *logger.Logger,
+	emailRepo *email.Repository,
+	domainRepo *domain.Repository,
+	mailStore *mailstore.Store,
+	parseHeaders func(string) (*parser.Headers, error),
+	hmacVerifier *security.HMACVerifier,
+	ownerOf OwnerFunc,
+) *Handler {
+	return &Handler{
+		config:       cfg,
+		logger:       log,
+		emailRepo:    emailRepo,
+		domainRepo:   domainRepo,
+		mailStore:    mailStore,
+		parseHeaders: parseHeaders,
+		hmacVerifier: hmacVerifier,
+		ownerOf:      ownerOf,
+	}
+}
+
+// Handle processes POST /api/inbound/email requests
+func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	// Validate Content-Type
+	if r.Header.Get("Content-Type") != "message/rfc822" {
+		h.logger.WarnContext(ctx, "rejected: invalid content-type",
+			"content_type", r.Header.Get("Content-Type"),
+			"client_ip", security.ClientIP(r))
+		http.Error(w, "Content-Type must be message/rfc822", http.StatusBadRequest)
+		return
+	}
+
+	// Extract required headers
+	domain := r.Header.Get("X-Mail-Domain")
+	mailbox := r.Header.Get("X-Mailbox")
+	signature := r.Header.Get("X-Mail-Signature")
+	timestamp := r.Header.Get("X-Mail-Timestamp")
+
+	if domain == "" || mailbox == "" || signature == "" || timestamp == "" {
+		h.logger.WarnContext(ctx, "rejected: missing headers",
+			"domain", domain,
+			"mailbox", mailbox,
+			"has_signature", signature != "",
+			"has_timestamp", timestamp != "",
+			"client_ip", security.ClientIP(r))
+		http.Error(w, "Missing required headers", http.StatusBadRequest)
+		return
+	}
+
+	// Get domain HMAC secret
+	domainRecord, err := h.domainRepo.GetByName(ctx, domain)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "failed to get domain", "domain", domain, "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	if domainRecord == nil {
+		h.logger.AuditSecurityViolation(ctx, "unknown_domain", domain, security.ClientIP(r))
+		h.logger.WarnContext(ctx, "rejected: unknown domain",
+			"domain", domain,
+			"mailbox", mailbox,
+			"client_ip", security.ClientIP(r))
+		http.Error(w, "Domain not configured", http.StatusForbidden)
+		return
+	}
+	domainSecret := domainRecord.HMACSecret
+	domain = domainRecord.Name // canonical (lowercase) name for storage
+
+	// The mailbox becomes a directory name: exactly one address at this
+	// domain, with nothing in it that could act as a path
+	local, mailboxDomain, ok := strings.Cut(strings.ToLower(mailbox), "@")
+	if !ok || mailboxDomain != domain || local == "" || strings.ContainsAny(local, "/\\\x00") {
+		h.logger.WarnContext(ctx, "rejected: mailbox outside domain",
+			"domain", domain,
+			"mailbox", mailbox,
+			"client_ip", security.ClientIP(r))
+		http.Error(w, "Mailbox does not belong to domain", http.StatusBadRequest)
+		return
+	}
+
+	// Check email size limit
+	if r.ContentLength > h.config.Storage.MaxSizeBytes {
+		h.logger.WarnContext(ctx, "rejected: email too large",
+			"domain", domain,
+			"mailbox", mailbox,
+			"size", r.ContentLength,
+			"max_size", h.config.Storage.MaxSizeBytes,
+			"client_ip", security.ClientIP(r))
+		http.Error(w, "Email too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	// Read email body into memory (we need it for HMAC verification)
+	// In a future optimization, we could verify HMAC while streaming to disk using io.TeeReader
+	emailBody, err := io.ReadAll(io.LimitReader(r.Body, h.config.Storage.MaxSizeBytes))
+	if err != nil {
+		h.logger.ErrorContext(ctx, "failed to read email body", "error", err)
+		http.Error(w, "Failed to read email", http.StatusInternalServerError)
+		return
+	}
+
+	// Verify HMAC signature
+	if err := h.hmacVerifier.Verify(domainSecret, timestamp, signature, emailBody); err != nil {
+		h.logger.AuditSecurityViolation(ctx, "hmac_failure", err.Error(), security.ClientIP(r))
+		h.logger.WarnContext(ctx, "rejected: HMAC verification failed",
+			"domain", domain,
+			"mailbox", mailbox,
+			"timestamp", timestamp,
+			"error", err.Error(),
+			"client_ip", security.ClientIP(r))
+		http.Error(w, "Invalid signature", http.StatusForbidden)
+		return
+	}
+
+	// Find who reads this address. A lookup failure still stores the message,
+	// unassigned: inbound mail is never dropped because of a bookkeeping error.
+	ownerID := ""
+	if h.ownerOf != nil {
+		if ownerID, err = h.ownerOf(ctx, mailbox); err != nil {
+			h.logger.ErrorContext(ctx, "failed to look up mailbox owner; storing unassigned",
+				"mailbox", mailbox, "error", err)
+			ownerID = ""
+		}
+	}
+
+	// Store email to disk
+	// Create a reader from the bytes we already read
+	emailReader := io.NopCloser(bytes.NewReader(emailBody))
+
+	storeResult, err := h.mailStore.Store(ctx, domain, mailbox, emailReader)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "failed to store email", "error", err)
+		http.Error(w, "Failed to store email", http.StatusInternalServerError)
+		return
+	}
+
+	// Parse headers from saved .eml file
+	emlPath := h.mailStore.Get(storeResult.FilePath)
+	headers, err := h.parseHeaders(emlPath)
+	if err != nil {
+		h.logger.ErrorContext(ctx, "failed to parse headers", "file_path", emlPath, "error", err)
+		// Continue anyway - we can still store metadata without parsed headers
+	}
+
+	// Build email metadata
+	emailRecord := &email.Email{
+		ID:         storeResult.ID,
+		OwnerID:    ownerID,
+		Domain:     domain,
+		Mailbox:    mailbox,
+		FilePath:   storeResult.FilePath,
+		SizeBytes:  storeResult.Size,
+		Flags:      []string{}, // Start with no flags
+		ReceivedAt: time.Now(),
+	}
+
+	// Add parsed headers if available
+	if headers != nil {
+		emailRecord.MessageID = headers.MessageID
+		emailRecord.Sender = headers.From
+		emailRecord.Recipients = headers.To
+		emailRecord.Subject = headers.Subject
+		if !headers.Date.IsZero() {
+			emailRecord.ReceivedAt = headers.Date
+		}
+	}
+
+	// Insert metadata into database
+	if err := h.emailRepo.Insert(ctx, emailRecord); err != nil {
+		h.logger.ErrorContext(ctx, "failed to insert email metadata", "error", err)
+		http.Error(w, "Failed to save email metadata", http.StatusInternalServerError)
+		return
+	}
+
+	// Log audit entry
+	h.logger.AuditInbound(ctx, storeResult.ID, domain, mailbox, emailRecord.Sender, storeResult.Size)
+
+	// Return 202 Accepted response
+	response := map[string]string{
+		"id":     storeResult.ID,
+		"status": "stored",
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(response)
+}
