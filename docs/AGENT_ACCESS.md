@@ -91,6 +91,7 @@ The endpoint uses MCP's Streamable HTTP transport statelessly. Each `POST /api/m
   - 600 requests per token every 5 minutes
   - 30 sends per token per hour
   - 20 invalid tokens per client address every 5 minutes
+  - 10 wrong passwords per account every 15 minutes when creating a token or changing the password (the two share one count)
 
   Over a limit, the API answers 429 with `Retry-After`.
 - **Audit.** Token creation and revocation are logged (`agent_token.create`, `agent_token.revoke`), and so is every MCP tool call (`agent.tool_call`, with user and token IDs). Each token's last use time and client address are shown in Settings.

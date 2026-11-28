@@ -78,6 +78,9 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.authService.VerifyPassword(ctx, u.ID, req.Password); err != nil {
+		if tooManyPasswordAttempts(w, err) {
+			return
+		}
 		if errors.Is(err, auth.ErrInvalidCredentials) {
 			// 403, not 401: the session is fine, only the confirmation was wrong
 			http.Error(w, "Incorrect password", http.StatusForbidden)

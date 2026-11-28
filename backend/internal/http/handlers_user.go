@@ -2,7 +2,9 @@ package http
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/hdmavani/mailvault/internal/auth"
@@ -95,6 +97,9 @@ func (s *Server) handleUpdatePassword(w http.ResponseWriter, r *http.Request) {
 
 	token, err := s.authService.ChangePassword(r.Context(), userID, req.OldPassword, req.NewPassword)
 	if err != nil {
+		if tooManyPasswordAttempts(w, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, auth.ErrInvalidCredentials):
 			// 403, not 401: the session is fine, only the confirmation was wrong
@@ -111,4 +116,16 @@ func (s *Server) handleUpdatePassword(w http.ResponseWriter, r *http.Request) {
 	// Every other session for this account is now signed out; this one
 	// continues with the new token
 	respondJSON(w, http.StatusOK, map[string]string{"message": "Password updated successfully", "token": token})
+}
+
+// tooManyPasswordAttempts answers 429 with Retry-After when err says the
+// account has failed too many password confirmations, and reports whether it did
+func tooManyPasswordAttempts(w http.ResponseWriter, err error) bool {
+	var tooMany *auth.TooManyAttemptsError
+	if !errors.As(err, &tooMany) {
+		return false
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(tooMany.RetryAfter.Seconds()))))
+	http.Error(w, "Too many incorrect passwords. Try again later.", http.StatusTooManyRequests)
+	return true
 }

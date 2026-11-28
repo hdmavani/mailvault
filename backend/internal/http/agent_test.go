@@ -360,3 +360,35 @@ func TestDraftRejectsBadThreadingHeaders(t *testing.T) {
 		"from": "alice@team.example", "to": "x@team.example", "in_reply_to": "<a@b.example>",
 	}), http.StatusAccepted, nil)
 }
+
+// Password confirmations inside a session are limited per account, and the
+// limit is shared between token creation and password change
+func TestPasswordConfirmationIsRateLimited(t *testing.T) {
+	e := newTestEnv(t)
+	alice, _ := e.account("alice", user.RoleUser)
+	bob, _ := e.account("bob", user.RoleUser)
+
+	wrongToken := map[string]any{"name": "agent", "scopes": []string{apitoken.ScopeRead}, "password": "wrong-password"}
+	for i := 0; i < 5; i++ {
+		e.expect(e.do(http.MethodPost, "/api/tokens", alice, wrongToken), http.StatusForbidden, nil)
+	}
+	wrongChange := map[string]any{"old_password": "wrong-password", "new_password": "another-long-password-1"}
+	for i := 0; i < 5; i++ {
+		e.expect(e.do(http.MethodPost, "/api/user/password", alice, wrongChange), http.StatusForbidden, nil)
+	}
+
+	// Even the right password is refused now, without being checked
+	rec := e.do(http.MethodPost, "/api/tokens", alice, map[string]any{
+		"name": "agent", "scopes": []string{apitoken.ScopeRead}, "password": testPassword,
+	})
+	e.expect(rec, http.StatusTooManyRequests, nil)
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("429 without Retry-After")
+	}
+	e.expect(e.do(http.MethodPost, "/api/user/password", alice, map[string]any{
+		"old_password": testPassword, "new_password": "another-long-password-1",
+	}), http.StatusTooManyRequests, nil)
+
+	// Other accounts are unaffected
+	e.newToken(bob, apitoken.ScopeRead)
+}

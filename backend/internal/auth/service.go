@@ -20,6 +20,27 @@ var (
 	ErrInvalidToken       = errors.New("invalid token")
 )
 
+// Failed password confirmations allowed per account in each window. These
+// checks run inside a signed-in session (creating an agent token, changing
+// the password), where they are what stops someone holding a stolen session
+// from taking over the account, so they are limited like sign-in is. The key
+// is the account alone: the session already names it, and the caller's
+// address adds nothing against someone who holds that session.
+const (
+	passwordCheckWindow      = 15 * time.Minute
+	maxPasswordCheckFailures = 10
+)
+
+// TooManyAttemptsError is returned when an account has failed too many
+// password confirmations; RetryAfter says when the next one is allowed
+type TooManyAttemptsError struct {
+	RetryAfter time.Duration
+}
+
+func (e *TooManyAttemptsError) Error() string {
+	return "too many failed password attempts"
+}
+
 // Service handles authentication logic
 type Service struct {
 	userRepo *user.Repository
@@ -29,6 +50,9 @@ type Service struct {
 	// Agent tokens: failed lookups per client address, and requests per token
 	tokenFailures *security.AttemptLimiter
 	tokenRequests *security.AttemptLimiter
+
+	// Failed password confirmations per account (VerifyPassword, ChangePassword)
+	passwordChecks *security.AttemptLimiter
 
 	// dummyHash is compared against when a username doesn't exist, so the
 	// response time doesn't reveal which usernames are registered.
@@ -45,20 +69,38 @@ func NewService(userRepo *user.Repository, tokens *apitoken.Repository, cfg *con
 		dummyHash:     dummyHash,
 		tokenFailures: security.NewAttemptLimiter(maxTokenFailuresByIP, tokenWindow),
 		tokenRequests: security.NewAttemptLimiter(maxRequestsPerToken, tokenWindow),
+
+		passwordChecks: security.NewAttemptLimiter(maxPasswordCheckFailures, passwordCheckWindow),
 	}
 }
 
 // VerifyPassword checks an account's current password, for actions that
 // need it confirmed again even within a valid session
 func (s *Service) VerifyPassword(ctx context.Context, userID, password string) error {
+	_, err := s.confirmPassword(ctx, userID, password)
+	return err
+}
+
+// confirmPassword checks password against the account's current one, counting
+// failures against the account. Once it has failed too often it refuses
+// without checking and returns a *TooManyAttemptsError.
+func (s *Service) confirmPassword(ctx context.Context, userID, password string) (*user.User, error) {
+	// Reserved before the check, so simultaneous guesses are all counted
+	if wait := s.passwordChecks.Begin(userID); wait > 0 {
+		return nil, &TooManyAttemptsError{RetryAfter: wait}
+	}
+	failed := false
+	defer func() { s.passwordChecks.Done(userID, failed) }()
+
 	u, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("failed to fetch user: %w", err)
+		return nil, fmt.Errorf("failed to fetch user: %w", err)
 	}
 	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
-		return ErrInvalidCredentials
+		failed = true
+		return nil, ErrInvalidCredentials
 	}
-	return nil
+	return u, nil
 }
 
 // HashPassword returns the bcrypt hash stored for an account password
@@ -147,13 +189,8 @@ func (s *Service) ParseToken(tokenString string) (*Claims, error) {
 // for this request, so it returns a fresh token for the caller to keep using.
 // It also revokes all of the account's agent tokens.
 func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) (string, error) {
-	u, err := s.userRepo.GetByID(ctx, userID)
-	if err != nil {
-		return "", fmt.Errorf("failed to fetch user: %w", err)
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(oldPassword)); err != nil {
-		return "", ErrInvalidCredentials
+	if _, err := s.confirmPassword(ctx, userID, oldPassword); err != nil {
+		return "", err
 	}
 
 	if err := user.ValidatePassword(newPassword); err != nil {
@@ -174,7 +211,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPa
 	}
 
 	// Reload for the bumped token_version
-	u, err = s.userRepo.GetByID(ctx, userID)
+	u, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return "", fmt.Errorf("failed to reload user: %w", err)
 	}
