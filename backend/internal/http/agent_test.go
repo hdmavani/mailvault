@@ -361,8 +361,8 @@ func TestDraftRejectsBadThreadingHeaders(t *testing.T) {
 	}), http.StatusAccepted, nil)
 }
 
-// Password confirmations inside a session are limited per account, and the
-// limit is shared between token creation and password change
+// Password confirmations inside a session are limited per account and client
+// address, and the limit is shared between token creation and password change
 func TestPasswordConfirmationIsRateLimited(t *testing.T) {
 	e := newTestEnv(t)
 	alice, _ := e.account("alice", user.RoleUser)
@@ -391,4 +391,18 @@ func TestPasswordConfirmationIsRateLimited(t *testing.T) {
 
 	// Other accounts are unaffected
 	e.newToken(bob, apitoken.ScopeRead)
+
+	// The owner, from another address, can still change the password and so
+	// sign out whoever was guessing
+	body, err := json.Marshal(map[string]any{"old_password": testPassword, "new_password": "another-long-password-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/user/password", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+alice)
+	req.RemoteAddr = "198.51.100.7:5000"
+	rec = httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+	e.expect(rec, http.StatusOK, nil)
 }

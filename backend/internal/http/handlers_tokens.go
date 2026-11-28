@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
+	"github.com/hdmavani/mailvault/internal/security"
 )
 
 // Messages one agent token may send per window. People sending from the
@@ -77,7 +78,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.authService.VerifyPassword(ctx, u.ID, req.Password); err != nil {
+	if err := s.authService.VerifyPassword(ctx, u.ID, security.ClientIP(r), req.Password); err != nil {
 		if tooManyPasswordAttempts(w, err) {
 			return
 		}

@@ -20,15 +20,19 @@ var (
 	ErrInvalidToken       = errors.New("invalid token")
 )
 
-// Failed password confirmations allowed per account in each window. These
-// checks run inside a signed-in session (creating an agent token, changing
-// the password), where they are what stops someone holding a stolen session
-// from taking over the account, so they are limited like sign-in is. The key
-// is the account alone: the session already names it, and the caller's
-// address adds nothing against someone who holds that session.
+// Failed password confirmations allowed in each window. These checks run
+// inside a signed-in session (creating an agent token, changing the password),
+// where they are what stops someone holding a stolen session from taking over
+// the account, so they are limited like sign-in is.
+//
+// The everyday limit is per account and client address, so someone guessing
+// with a stolen session blocks only their own address: the owner, elsewhere,
+// can still change the password and sign them out. A looser per-account limit
+// backs it up against guessing spread over many addresses.
 const (
-	passwordCheckWindow      = 15 * time.Minute
-	maxPasswordCheckFailures = 10
+	passwordCheckWindow       = 15 * time.Minute
+	maxPasswordFailuresByPair = 10 // one account from one address
+	maxPasswordFailuresByUser = 50 // one account from anywhere
 )
 
 // TooManyAttemptsError is returned when an account has failed too many
@@ -51,8 +55,10 @@ type Service struct {
 	tokenFailures *security.AttemptLimiter
 	tokenRequests *security.AttemptLimiter
 
-	// Failed password confirmations per account (VerifyPassword, ChangePassword)
-	passwordChecks *security.AttemptLimiter
+	// Failed password confirmations (VerifyPassword, ChangePassword), per
+	// account and client address, and per account
+	passwordByPair *security.AttemptLimiter
+	passwordByUser *security.AttemptLimiter
 
 	// dummyHash is compared against when a username doesn't exist, so the
 	// response time doesn't reveal which usernames are registered.
@@ -70,27 +76,34 @@ func NewService(userRepo *user.Repository, tokens *apitoken.Repository, cfg *con
 		tokenFailures: security.NewAttemptLimiter(maxTokenFailuresByIP, tokenWindow),
 		tokenRequests: security.NewAttemptLimiter(maxRequestsPerToken, tokenWindow),
 
-		passwordChecks: security.NewAttemptLimiter(maxPasswordCheckFailures, passwordCheckWindow),
+		passwordByPair: security.NewAttemptLimiter(maxPasswordFailuresByPair, passwordCheckWindow),
+		passwordByUser: security.NewAttemptLimiter(maxPasswordFailuresByUser, passwordCheckWindow),
 	}
 }
 
 // VerifyPassword checks an account's current password, for actions that
 // need it confirmed again even within a valid session
-func (s *Service) VerifyPassword(ctx context.Context, userID, password string) error {
-	_, err := s.confirmPassword(ctx, userID, password)
+// clientIP is the caller's address (security.ClientIP); failures count against it.
+func (s *Service) VerifyPassword(ctx context.Context, userID, clientIP, password string) error {
+	_, err := s.confirmPassword(ctx, userID, clientIP, password)
 	return err
 }
 
 // confirmPassword checks password against the account's current one, counting
 // failures against the account. Once it has failed too often it refuses
 // without checking and returns a *TooManyAttemptsError.
-func (s *Service) confirmPassword(ctx context.Context, userID, password string) (*user.User, error) {
+func (s *Service) confirmPassword(ctx context.Context, userID, clientIP, password string) (*user.User, error) {
 	// Reserved before the check, so simultaneous guesses are all counted
-	if wait := s.passwordChecks.Begin(userID); wait > 0 {
+	limits := []limit{{s.passwordByPair, userID + "\x00" + clientIP}, {s.passwordByUser, userID}}
+	if wait := reserve(limits); wait > 0 {
 		return nil, &TooManyAttemptsError{RetryAfter: wait}
 	}
 	failed := false
-	defer func() { s.passwordChecks.Done(userID, failed) }()
+	defer func() {
+		for _, l := range limits {
+			l.limiter.Done(l.key, failed)
+		}
+	}()
 
 	u, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
@@ -188,8 +201,8 @@ func (s *Service) ParseToken(tokenString string) (*Claims, error) {
 // revokes every existing login token for the account, including the one used
 // for this request, so it returns a fresh token for the caller to keep using.
 // It also revokes all of the account's agent tokens.
-func (s *Service) ChangePassword(ctx context.Context, userID, oldPassword, newPassword string) (string, error) {
-	if _, err := s.confirmPassword(ctx, userID, oldPassword); err != nil {
+func (s *Service) ChangePassword(ctx context.Context, userID, clientIP, oldPassword, newPassword string) (string, error) {
+	if _, err := s.confirmPassword(ctx, userID, clientIP, oldPassword); err != nil {
 		return "", err
 	}
 

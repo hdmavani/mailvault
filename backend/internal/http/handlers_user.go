@@ -9,6 +9,7 @@ import (
 
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/mailbox"
+	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/user"
 )
 
@@ -95,7 +96,7 @@ func (s *Server) handleUpdatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := s.authService.ChangePassword(r.Context(), userID, req.OldPassword, req.NewPassword)
+	token, err := s.authService.ChangePassword(r.Context(), userID, security.ClientIP(r), req.OldPassword, req.NewPassword)
 	if err != nil {
 		if tooManyPasswordAttempts(w, err) {
 			return
