@@ -128,32 +128,48 @@ func (s *Server) handleGetEmail(w http.ResponseWriter, r *http.Request) {
 	// Check if raw content should be included
 	includeRaw := r.URL.Query().Get("include_raw") == "true"
 
-	if includeRaw {
-		// Read .eml file and encode as base64
-		file, err := s.mailStore.Open(email.FilePath)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "failed to open eml file", "file_path", email.FilePath, "error", err)
-			http.Error(w, "Failed to read email content", http.StatusInternalServerError)
-			return
-		}
-		defer file.Close()
-
-		rawContent, err := io.ReadAll(file)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "failed to read eml file", "file_path", email.FilePath, "error", err)
-			http.Error(w, "Failed to read email content", http.StatusInternalServerError)
-			return
-		}
-
-		response := map[string]interface{}{
-			"email":       email,
-			"raw_content": base64.StdEncoding.EncodeToString(rawContent),
-		}
-		respondJSON(w, http.StatusOK, response)
-	} else {
+	if !includeRaw {
 		respondJSON(w, http.StatusOK, email)
+		return
 	}
+
+	// {"email": ..., "raw_content": "<base64 of the .eml>"}, streamed: a
+	// message can be tens of megabytes, and holding it plus its base64 copy
+	// in memory per request adds up fast
+	meta, err := json.Marshal(email)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to encode email", "email_id", email.ID, "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	file, err := s.mailStore.Open(email.FilePath)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to open eml file", "file_path", email.FilePath, "error", err)
+		http.Error(w, "Failed to read email content", http.StatusInternalServerError)
+		return
+	}
+	defer file.Close()
+
+	allowTime(w, rawDownloadTime)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	io.WriteString(w, `{"email":`)
+	w.Write(meta)
+	io.WriteString(w, `,"raw_content":"`)
+	enc := base64.NewEncoder(base64.StdEncoding, w)
+	if _, err := io.Copy(enc, file); err != nil {
+		// Too late for an error status; the client sees invalid JSON
+		s.logger.ErrorContext(ctx, "failed to stream eml file", "file_path", email.FilePath, "error", err)
+		return
+	}
+	enc.Close()
+	io.WriteString(w, `"}`)
 }
+
+// rawDownloadTime is how long a client gets to download a stored message,
+// past the server's default WriteTimeout: the largest allowed message over a
+// slow connection
+const rawDownloadTime = 10 * time.Minute
 
 // handleGetRawEmail returns the raw .eml file for download
 func (s *Server) handleGetRawEmail(w http.ResponseWriter, r *http.Request) {
@@ -175,6 +191,7 @@ func (s *Server) handleGetRawEmail(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 
 	// Set headers for file download
+	allowTime(w, rawDownloadTime)
 	w.Header().Set("Content-Type", "message/rfc822")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s.eml\"", email.ID))
 
@@ -335,7 +352,9 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse multipart form (limit 32MB)
+	// Parse multipart form, bounded like a send: without a cap the upload
+	// would spill to temporary files without limit
+	r.Body = http.MaxBytesReader(w, r.Body, maxSendBody)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		s.logger.ErrorContext(ctx, "handleSaveDraft: failed to parse form", "error", err)
 		http.Error(w, "Invalid form data", http.StatusBadRequest)

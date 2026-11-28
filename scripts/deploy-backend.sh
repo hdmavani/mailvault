@@ -2,7 +2,7 @@
 set -e  # Exit on any error
 export PATH="/usr/local/go/bin:$PATH"
 
-echo "🚀 Deploying Mail Service Backend..."
+echo "🚀 Deploying Mail Service (API and dashboard)..."
 echo ""
 
 # Change to project directory
@@ -15,11 +15,9 @@ echo "📥 Pulling latest code from GitHub..."
 git pull origin main
 echo "✓ Code updated"
 
-# Build binary
-echo "🔨 Building Go binary..."
-cd backend
-go build -o bin/maild ./cmd/maild
-cd ..
+# Build maild with the dashboard embedded (needs Go and Node.js/npm)
+echo "🔨 Building maild and the dashboard..."
+scripts/build.sh
 echo "✓ Binary built"
 
 # Restart service

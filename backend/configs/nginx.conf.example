@@ -18,9 +18,9 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-XSS-Protection "1; mode=block" always;
 
-    # Backend API (Go service on port 9876)
-    location /api/ {
-        proxy_pass http://localhost:9876;
+    # maild serves the API and the dashboard on one port
+    location / {
+        proxy_pass http://127.0.0.1:9876;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -31,36 +31,10 @@ server {
         client_max_body_size 50M;
         proxy_buffering off;
 
-        # CORS headers (already set by backend, but can add here too)
-        add_header Access-Control-Allow-Origin * always;
-    }
-
-    # Health check endpoint
-    location /health {
-        proxy_pass http://localhost:9876;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-    }
-
-    # Frontend (Next.js on port 9877)
-    location / {
-        proxy_pass http://localhost:9877;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_cache_bypass $http_upgrade;
-    }
-
-    # Next.js static files
-    location /_next/static {
-        proxy_pass http://localhost:9877;
-        proxy_http_version 1.1;
-        proxy_cache_valid 60m;
-        add_header Cache-Control "public, max-age=3600, immutable";
+        # Sending waits on the SMTP relay for up to ~2.5 minutes. The 60s
+        # default would cut that reply off and the user would send again.
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
     }
 }
 

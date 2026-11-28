@@ -68,11 +68,11 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit -p .
 
+      # Static export, as a release embeds it in maild
       - name: Build (same as a release build)
         run: |
-          export NEXT_PUBLIC_API_URL=
-          export NEXT_OUTPUT=standalone
           npm run build
+          test -f out/index.html
 
   worker:
     name: Email Worker

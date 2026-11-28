@@ -36,6 +36,20 @@ func TestExampleConfig(t *testing.T) {
 	if cfg.Server.Port != 9876 {
 		t.Errorf("port = %d, want 9876 (nginx.conf.example proxies there)", cfg.Server.Port)
 	}
+	if cfg.Web.Root != "" {
+		t.Errorf("web.root = %q, want empty: the example serves the embedded dashboard", cfg.Web.Root)
+	}
+
+	// MAIL_WEB_ROOT serves a dashboard export from disk instead
+	t.Setenv("MAIL_WEB_ROOT", "/srv/dashboard")
+	cfg, err = Load(write(filled))
+	if err != nil {
+		t.Fatalf("MAIL_WEB_ROOT: %v", err)
+	}
+	if cfg.Web.Root != "/srv/dashboard" {
+		t.Errorf("MAIL_WEB_ROOT: web.root = %q, want /srv/dashboard", cfg.Web.Root)
+	}
+	t.Setenv("MAIL_WEB_ROOT", "")
 
 	// MAIL_JWT_SECRET replaces the placeholder without editing the file
 	t.Setenv("MAIL_JWT_SECRET", strings.Repeat("cd", 32))

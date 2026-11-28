@@ -22,7 +22,7 @@ its users can still mail each other, and messages to outside addresses are refus
 ## 🚀 Deploy
 
 Download a build from **[Releases](https://github.com/hdmavani/mailvault/releases)**
-(static `maild` for linux amd64/arm64 plus the dashboard) and follow
+(one static `maild` for linux amd64/arm64 that serves the API and the dashboard on one port) and follow
 **[docs/DEPLOY.md](./docs/DEPLOY.md)**: install, upgrade and rollback, written so a person or an
 AI agent can run it step by step.
 
@@ -72,40 +72,35 @@ mail-service/
 │   └── go.sum
 ├── frontend/           # Next.js Dashboard
 ├── worker/             # Cloudflare Email Worker
-├── scripts/            # Deployment scripts
+├── scripts/            # build.sh (one binary) and deployment scripts
 └── docs/               # Documentation
 ```
 
 ## 🔧 Development
 
-### Backend
+maild serves the API and the dashboard on **one port** (9876). The dashboard is built as static
+files and embedded in the binary, and calls `/api` on its own origin, so there is no frontend
+service and no API URL to configure.
+
+### Build (one binary)
 ```bash
-cd backend
-
-# Build
-go build -o bin/maild ./cmd/maild
-
-# Run locally
-./bin/maild
-
-# Configuration
-cp configs/maild.example.yaml configs/maild.yaml
-# Edit configs/maild.yaml with your settings
+scripts/build.sh       # builds the dashboard, embeds it, builds backend/bin/maild and create-admin
 ```
 
-### Frontend
+### Run
+```bash
+cd backend
+cp configs/maild.example.yaml configs/maild.yaml   # then edit it
+./bin/maild                                        # API and dashboard on http://localhost:9876
+```
+
+A plain `go build ./cmd/maild` works too, but serves only the API (maild logs a warning).
+
+### Frontend development
 ```bash
 cd frontend
-
-# Install
 npm install
-
-# Development
-npm run dev
-
-# Production build
-npm run build
-npm start
+npm run dev            # http://localhost:3000, proxies /api to maild on :9876 (MAILD_URL to change)
 ```
 
 ### User Management

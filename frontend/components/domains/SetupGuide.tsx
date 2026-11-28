@@ -81,7 +81,8 @@ export function SetupGuide({ script }: { script: string | null }) {
     const [method, setMethod] = useState<"dashboard" | "cli">("dashboard");
 
     const domain = domains.find((d) => d.id === params.get("domain")) ?? domains[0];
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || (typeof window !== "undefined" ? window.location.origin : "");
+    // maild serves this page, so its origin is where the Worker posts mail
+    const apiBase = typeof window !== "undefined" ? window.location.origin : "";
     const inboundUrl = `${apiBase}/api/inbound/email`;
 
     if (!domain) {

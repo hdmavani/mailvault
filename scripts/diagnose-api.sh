@@ -17,7 +17,6 @@ if [ -z "$PUBLIC_URL" ]; then
     echo "Usage: $0 <public URL, e.g. https://mail.example.com>"
     exit 1
 fi
-PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 
 # Test 1: Backend service status
 echo "1️⃣  Checking backend service status..."
@@ -108,32 +107,21 @@ else
 fi
 echo ""
 
-# Test 7: Frontend status
-echo "7️⃣  Checking frontend status..."
-if curl -k -s -o /dev/null -w "%{http_code}" $PUBLIC_URL/ | grep -q "200"; then
-    echo -e "${GREEN}✓ Frontend is accessible${NC}"
+# Test 7: Dashboard (served by maild on the same port)
+echo "7️⃣  Checking the dashboard..."
+LOCAL=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:9876/login 2>/dev/null)
+if [ "$LOCAL" = "200" ]; then
+    echo -e "${GREEN}✓ maild serves the dashboard${NC}"
 else
-    echo -e "${YELLOW}⚠ Frontend may not be accessible${NC}"
+    echo -e "${RED}✗ maild does not serve the dashboard: HTTP $LOCAL${NC}"
+    echo "   Build maild with scripts/build.sh (a plain go build has no dashboard),"
+    echo "   or set web.root in maild.yaml to an exported dashboard"
 fi
-echo ""
-
-# Test 8: Check if frontend has correct environment
-echo "8️⃣  Checking frontend environment configuration..."
-if [ -f "$PROJECT_DIR/frontend/.env.production" ]; then
-    echo -e "${GREEN}✓ .env.production file exists${NC}"
-    echo "   Content:"
-    cat $PROJECT_DIR/frontend/.env.production
-    echo ""
-    echo -e "${YELLOW}   ⚠ Remember: Next.js bakes environment variables at BUILD time${NC}"
-    echo "   If you just created .env.production, you MUST rebuild:"
-    echo "   cd $PROJECT_DIR/frontend"
-    echo "   npm run build"
-    echo "   Then restart in aaPanel: Website → Node Project → Restart"
+if curl -k -s -o /dev/null -w "%{http_code}" $PUBLIC_URL/login | grep -q "200"; then
+    echo -e "${GREEN}✓ Dashboard is accessible through nginx${NC}"
 else
-    echo -e "${RED}✗ .env.production file missing${NC}"
-    echo "   Create it with:"
-    echo "   echo NEXT_PUBLIC_API_URL=$PUBLIC_URL > $PROJECT_DIR/frontend/.env.production"
-    echo "   Then rebuild and restart"
+    echo -e "${YELLOW}⚠ Dashboard is not accessible through nginx${NC}"
+    echo "   nginx should send every path to 127.0.0.1:9876 (see backend/configs/nginx.conf.example)"
 fi
 echo ""
 
@@ -148,11 +136,7 @@ echo "1. If backend API fails through nginx (test 6):"
 echo "   → Update nginx config in aaPanel to proxy /api to localhost:9876"
 echo "   → See: backend/configs/nginx.conf.example for reference"
 echo ""
-echo "2. If frontend shows old API URL in browser Network tab:"
-echo "   → Rebuild frontend: npm run build"
-echo "   → Restart in aaPanel"
-echo ""
-echo "3. If CORS errors appear:"
-echo "   → Should not happen with same-domain setup"
-echo "   → Verify NEXT_PUBLIC_API_URL uses same domain (not localhost)"
+echo "2. If the dashboard is missing (test 7):"
+echo "   → Rebuild with scripts/build.sh and restart maild"
+echo "   → An old nginx config may still send / to the retired port 9877"
 echo ""

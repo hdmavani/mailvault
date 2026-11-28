@@ -64,14 +64,15 @@ mail-service/
 │   │   ├── outbound/   # Outbound mail abstraction (SMTP providers)
 │   │   ├── security/   # HMAC validation, Cloudflare IP checks, rate limits
 │   │   ├── search/     # Inbox search and filtering
+│   │   ├── webui/      # Serves the dashboard embedded from webui/dist
 │   │   └── db/         # Database lifecycle and migrations
 │   ├── pkg/            # Reusable utilities (logger, etc.)
 │   ├── configs/        # Configuration files
 │   ├── go.mod
 │   └── go.sum
-├── frontend/           # Next.js Dashboard
+├── frontend/           # Next.js Dashboard (static export, embedded in maild)
 ├── worker/             # Cloudflare Email Worker
-└── scripts/            # Deployment scripts
+└── scripts/            # build.sh (one binary) and deployment scripts
 ```
 
 **Architectural Rules**:
@@ -85,6 +86,7 @@ mail-service/
 - Client addresses (rate limits, logs) come from `security.ClientIP`: X-Forwarded-For is read only from `security.trusted_proxies` (loopback by default), right to left, stepping past at most one Cloudflare hop. Never read forwarding headers directly
 - Domains are admin-managed (`POST/PUT/DELETE /api/domains` need the admin role). Users list only the domains their addresses are on, without secrets or relay credentials
 - Agent access (`internal/apitoken`, `docs/AGENT_ACCESS.md`): users create `mvat_` tokens with scopes (`mail:read`, `mail:draft`, `mail:modify`, `mail:send`). Only a SHA-256 hash is stored. A token acts with a plain user's rights even for admins (the auth middleware hands handlers a copy of the account with the user role). Every authenticated route is either behind `auth.RequireScope` or `auth.SessionOnly`, so a new route must pick one. `POST /api/mcp` is the MCP endpoint (stateless Streamable HTTP); its tools call the REST handlers in-process, so they share the same checks. Password changes and resets revoke the account's tokens
+- One port: maild serves the API and the dashboard. `/api/*` and `/health` are routes; every other path goes to `internal/webui` (the `frontend/` static export embedded at build time). Unknown `/api` paths stay plain 404s. Dashboard and API share an origin, so there are no CORS headers and no API URL setting. The dashboard must stay a static export: client components only, no server actions, API routes, middleware or dynamic `[param]` routes
 
 ### Accounts and mailboxes
 
@@ -95,7 +97,12 @@ mail-service/
 
 ## Common Commands
 
-### Build Backend
+### Build (dashboard embedded, one binary)
+```bash
+scripts/build.sh          # → backend/bin/maild, backend/bin/create-admin
+```
+
+### Build Backend only (serves the API, no dashboard)
 ```bash
 cd backend
 go build -o bin/maild ./cmd/maild
@@ -120,22 +127,22 @@ go test ./internal/inbound/...
 ```
 
 ### CI and releases
-- `.github/workflows/ci.yml` runs on pushes and PRs: gofmt, go vet, go test, frontend typecheck and standalone build, Worker syntax check
-- `.github/workflows/release.yml` runs on a `v*.*.*` tag: same checks, then static linux/amd64 + arm64 backend archives, the standalone dashboard archive and `SHA256SUMS`, published as a GitHub Release
-- Release builds set `NEXT_PUBLIC_API_URL=` (empty: dashboard calls `/api` on its own origin) and `NEXT_OUTPUT=standalone`; unset, `npm run dev` still talks to `http://localhost:9876`
+- `.github/workflows/ci.yml` runs on pushes and PRs: gofmt, go vet, go test, frontend typecheck and static export build, Worker syntax check
+- `.github/workflows/release.yml` runs on a `v*.*.*` tag: same checks, builds the dashboard export once, embeds it in static linux/amd64 + arm64 `maild` builds (`SKIP_WEB=1 scripts/build.sh`), and publishes those archives with `SHA256SUMS` as a GitHub Release
+- The dashboard always calls `/api` on its own origin; `npm run dev` proxies `/api` and `/health` to `MAILD_URL` (default `http://localhost:9876`)
 - `maild -version` prints the version injected with `-ldflags "-X main.version=..."`
 
 ### Frontend Development
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev               # :3000, proxies /api to maild on :9876
 ```
 
 ### Build Frontend
 ```bash
 cd frontend
-npm run build
+npm run build             # static export in out/; scripts/build.sh embeds it
 ```
 
 ## Branch Policy
@@ -151,8 +158,8 @@ npm run build
 
 1. **Inbound Email Validation** (3 layers):
    - Layer 1: Accept only Cloudflare IP ranges, checked on the hop: the address that connected to our own proxies (`security.HopIP`), never a caller-supplied header
-   - Layer 2: HMAC signature verification (domain-scoped secret)
-   - Layer 3: Payload size limits, stream to disk (never buffer fully)
+   - Layer 2: HMAC signature verification (domain-scoped secret). The secret and timestamp are checked before the body is read; each signature is accepted once (a replay within the skew window → 403)
+   - Layer 3: Payload size limits, stream to disk (never buffer fully). The body streams through the HMAC check into `{root}/.incoming/` and is moved into its mailbox only if the signature matches (`mailstore.StoreVerified`), so a rejected request leaves no file or folder
 
 2. **Never expose SMTP ports** - Use relay abstraction for outbound
 
@@ -191,7 +198,7 @@ signature = HMAC_SHA256(
 )
 ```
 
-**Validation**: Timestamp max skew ±300s, signature mismatch → 403
+**Validation**: Timestamp max skew ±300s, signature mismatch or reused signature → 403, body over `storage.max_size_bytes` → 413
 
 **Response**: `202 Accepted` with `{"id": "uuid", "status": "stored"}`
 

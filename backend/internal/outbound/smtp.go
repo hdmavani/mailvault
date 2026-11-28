@@ -18,6 +18,9 @@ const dialTimeout = 10 * time.Second
 // answering can't hold a request open indefinitely
 const sessionTimeout = 2 * time.Minute
 
+// MaxSendTime is the longest Send can take: connecting, then the session
+const MaxSendTime = dialTimeout + sessionTimeout
+
 type SMTPSender struct {
 	config domain.OutboundConfigSMTP
 	dialer *net.Dialer

@@ -1,5 +1,6 @@
-// The session token lives in a cookie so middleware.ts can gate pages
-// server-side; the API itself only accepts it as a bearer header.
+// The session token lives in a SameSite=Strict cookie that only this script
+// reads. The API ignores cookies and accepts the token only as a bearer
+// header, so a cross-site request can't act with it.
 const TOKEN_COOKIE = "auth_token";
 const TOKEN_MAX_AGE = 60 * 60 * 24; // matches the backend's 24h token lifetime
 

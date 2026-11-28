@@ -72,22 +72,16 @@ func (rw *responseWriter) WriteHeader(code int) {
 	rw.ResponseWriter.WriteHeader(code)
 }
 
-// corsMiddleware adds CORS headers for frontend access. It runs before
-// routing so preflight requests are answered for every API route.
-func (s *Server) corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Allow requests from any origin; auth uses a bearer header, not cookies
-		// In production, you can restrict this to your frontend domain
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+// Unwrap lets http.ResponseController reach the connection, so handlers that
+// legitimately run long can extend their deadlines
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
 
-		// Handle preflight requests
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
+// allowTime gives the current request until d from now to finish writing its
+// response, past the server's default WriteTimeout. For handlers that wait on
+// something slow but bounded (an SMTP relay) or stream large files.
+func allowTime(w http.ResponseWriter, d time.Duration) {
+	// Fails only for writers that can't set deadlines (tests); harmless then
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d))
 }

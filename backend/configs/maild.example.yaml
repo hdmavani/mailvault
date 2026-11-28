@@ -4,7 +4,7 @@
 # HTTP Server Configuration
 server:
   host: "127.0.0.1"         # Listen on loopback only; nginx is the public entry point
-  port: 9876                # HTTP port (nginx.conf.example and the dashboard expect 9876)
+  port: 9876                # Serves the API and the dashboard (nginx.conf.example expects 9876)
 
 # Email Storage Configuration
 storage:
@@ -67,6 +67,12 @@ auth:
   # Signs login tokens. Generate with: openssl rand -hex 32
   # Changing it signs everyone out. Can also be set with MAIL_JWT_SECRET.
   jwt_secret: "CHANGE_ME_RUN_openssl_rand_hex_32"
+
+# Dashboard. maild serves it on the same port as the API, from the copy built
+# into the binary (scripts/build.sh). Set root only to serve a dashboard export
+# from disk instead (frontend/out after `npm run build`). Env: MAIL_WEB_ROOT.
+# web:
+#   root: "/opt/mailservice/web-export"
 
 # Logger Configuration
 logger:

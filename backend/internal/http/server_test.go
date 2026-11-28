@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -37,9 +40,10 @@ import (
 const testPassword = "correct-horse"
 
 type testEnv struct {
-	t       *testing.T
-	handler http.Handler
-	users   *user.Repository
+	t        *testing.T
+	handler  http.Handler
+	users    *user.Repository
+	mailRoot string
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -63,15 +67,20 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 
+	// Stands in for the dashboard: answers every path it is handed
+	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("dashboard " + r.URL.Path))
+	})
+
 	users := user.NewRepository(database)
 	tokens := apitoken.NewRepository(database)
 	srv := New(cfg, logger.New("ERROR"),
 		email.NewRepository(database.DB), users, domain.NewRepository(database),
 		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database),
 		tokens, auth.NewService(users, tokens, cfg),
-		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300))
+		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 
-	return &testEnv{t: t, handler: srv.Routes(), users: users}
+	return &testEnv{t: t, handler: srv.Routes(), users: users, mailRoot: cfg.Storage.Root}
 }
 
 func (e *testEnv) do(method, path, token string, body any) *httptest.ResponseRecorder {
@@ -1059,4 +1068,178 @@ func TestPasswordChangeRevokesExistingSessions(t *testing.T) {
 	}
 	e.expect(e.do(http.MethodGet, "/api/me", admin, nil), http.StatusOK, nil)
 	e.expect(e.do(http.MethodGet, "/api/me", e.login("alice", "reset-by-admin-1"), nil), http.StatusOK, nil)
+}
+
+// The dashboard and the API share one port: paths no route claims go to the
+// dashboard, except under /api
+func TestDashboardSharesThePort(t *testing.T) {
+	env := newTestEnv(t)
+
+	for _, p := range []string{"/", "/login", "/settings/domains", "/_next/static/chunks/app.js"} {
+		rec := env.do(http.MethodGet, p, "", nil)
+		if rec.Code != http.StatusOK || rec.Body.String() != "dashboard "+p {
+			t.Errorf("GET %s: %d %q, want the dashboard", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, p := range []string{"/api", "/api/", "/api/nope", "/api/emails/x/nope"} {
+		rec := env.do(http.MethodGet, p, "", nil)
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "dashboard") {
+			t.Errorf("GET %s: %d %q, want a plain 404", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// API routes still answer, and only on their own methods
+	if rec := env.do(http.MethodGet, "/health", "", nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "dashboard") {
+		t.Errorf("GET /health: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(http.MethodGet, "/api/emails", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("GET /api/emails without a token: %d, want 401", rec.Code)
+	}
+	if rec := env.do(http.MethodGet, "/api/login", "", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /api/login: %d, want 405", rec.Code)
+	}
+}
+
+// Same origin needs no CORS, so the API never invites cross-site callers
+func TestNoCORSHeaders(t *testing.T) {
+	env := newTestEnv(t)
+	token, _ := env.account("admin", user.RoleAdmin)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	env.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/me: %d", rec.Code)
+	}
+	if v := rec.Header().Get("Access-Control-Allow-Origin"); v != "" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want none", v)
+	}
+
+	// A preflight is not answered with permission either
+	req = httptest.NewRequest(http.MethodOptions, "/api/emails", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	req.Header.Set("Access-Control-Request-Method", "DELETE")
+	rec = httptest.NewRecorder()
+	env.handler.ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Errorf("preflight: %d Allow-Origin=%q, want it refused", rec.Code, rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+}
+
+// signedInbound builds an inbound request for raw, signed with secret at ts
+func signedInbound(d domain.Domain, mailbox, secret, ts, raw string) *http.Request {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(ts + "\n" + raw))
+	req := httptest.NewRequest(http.MethodPost, "/api/inbound/email", strings.NewReader(raw))
+	req.Header.Set("Content-Type", "message/rfc822")
+	req.Header.Set("X-Mail-Domain", d.Name)
+	req.Header.Set("X-Mailbox", mailbox)
+	req.Header.Set("X-Mail-Timestamp", ts)
+	req.Header.Set("X-Mail-Signature", hex.EncodeToString(mac.Sum(nil)))
+	return req
+}
+
+// files lists every file under the mailstore, staging folder included
+func (e *testEnv) files() []string {
+	e.t.Helper()
+	var out []string
+	filepath.WalkDir(e.mailRoot, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			rel, _ := filepath.Rel(e.mailRoot, p)
+			out = append(out, rel)
+		}
+		return nil
+	})
+	return out
+}
+
+// Inbound mail is streamed to disk while its signature is checked, and kept
+// only if it matches: a rejected request leaves no file and no folder behind
+func TestInboundRejectionsLeaveNothingOnDisk(t *testing.T) {
+	e := newTestEnv(t)
+	admin, _ := e.account("root", user.RoleAdmin)
+	d := e.addDomain(admin, "example.com")
+	now := strconv.FormatInt(time.Now().Unix(), 10)
+	raw := "From: a@example.org\r\nTo: bob@example.com\r\nSubject: hi\r\n\r\nbody\r\n"
+
+	send := func(req *http.Request) int {
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if code := send(signedInbound(d, "bob@example.com", "wrong-secret-wrong-secret-wrong-secret", now, raw)); code != http.StatusForbidden {
+		t.Errorf("wrong signature: %d, want 403", code)
+	}
+	old := strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)
+	if code := send(signedInbound(d, "bob@example.com", d.HMACSecret, old, raw)); code != http.StatusForbidden {
+		t.Errorf("old timestamp: %d, want 403", code)
+	}
+
+	// Larger than storage.max_size_bytes, sent without a length (chunked),
+	// so only the streaming limit can catch it
+	big := raw + strings.Repeat("x", 2<<20)
+	req := signedInbound(d, "bob@example.com", d.HMACSecret, now, big)
+	req.ContentLength = -1
+	if code := send(req); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized chunked body: %d, want 413", code)
+	}
+
+	if f := e.files(); len(f) != 0 {
+		t.Fatalf("rejected requests left files behind: %v", f)
+	}
+	if _, err := os.Stat(filepath.Join(e.mailRoot, "example.com")); !os.IsNotExist(err) {
+		t.Errorf("a rejected request created the domain folder (err = %v)", err)
+	}
+
+	// A good one is stored in its mailbox, and the staging folder is empty again
+	if code := send(signedInbound(d, "bob@example.com", d.HMACSecret, now, raw)); code != http.StatusAccepted {
+		t.Fatalf("valid message: %d, want 202", code)
+	}
+	f := e.files()
+	if len(f) != 1 || !strings.HasPrefix(f[0], filepath.Join("example.com", "bob@example.com")+string(filepath.Separator)) {
+		t.Fatalf("stored files = %v, want one under example.com/bob@example.com", f)
+	}
+	stored, err := os.ReadFile(filepath.Join(e.mailRoot, f[0]))
+	if err != nil || string(stored) != raw {
+		t.Errorf("stored message differs from the one sent (err = %v)", err)
+	}
+
+	// Replaying that exact signed request stores nothing more
+	if code := send(signedInbound(d, "bob@example.com", d.HMACSecret, now, raw)); code != http.StatusForbidden {
+		t.Errorf("replayed request: %d, want 403", code)
+	}
+	if f := e.files(); len(f) != 1 {
+		t.Errorf("after a replay: files = %v, want still one", f)
+	}
+}
+
+// include_raw is streamed, but must still be one valid JSON object with the
+// message's metadata and its exact bytes
+func TestGetEmailIncludeRaw(t *testing.T) {
+	e := newTestEnv(t)
+	admin, _ := e.account("root", user.RoleAdmin)
+	d := e.addDomain(admin, "example.com")
+	e.expect(e.deliverBody(d, "bob@example.com", "Raw please", strings.Repeat("line of text\r\n", 5000)), http.StatusAccepted, nil)
+	m := e.list(admin, "")[0]
+
+	var res struct {
+		Email      email.Email `json:"email"`
+		RawContent string      `json:"raw_content"`
+	}
+	e.expect(e.do(http.MethodGet, "/api/emails/"+m.ID+"?include_raw=true", admin, nil), http.StatusOK, &res)
+	if res.Email.ID != m.ID || res.Email.Subject != "Raw please" {
+		t.Errorf("email = %+v, want the message's metadata", res.Email)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(res.RawContent)
+	if err != nil {
+		t.Fatalf("raw_content is not base64: %v", err)
+	}
+	direct := e.do(http.MethodGet, "/api/emails/"+m.ID+"/raw", admin, nil).Body.String()
+	if string(decoded) != direct {
+		t.Errorf("raw_content (%d bytes) differs from the .eml (%d bytes)", len(decoded), len(direct))
+	}
 }

@@ -16,6 +16,7 @@ type Config struct {
 	Security SecurityConfig `yaml:"security"`
 	Logger   LoggerConfig   `yaml:"logger"`
 	Auth     AuthConfig     `yaml:"auth"`
+	Web      WebConfig      `yaml:"web"`
 }
 
 // ServerConfig defines HTTP server settings
@@ -44,6 +45,14 @@ type SecurityConfig struct {
 	// are ignored.
 	TrustedProxies    []string `yaml:"trusted_proxies"`
 	TimestampSkewSecs int      `yaml:"timestamp_skew_secs"` // Max timestamp skew (default: 300)
+}
+
+// WebConfig defines how the dashboard is served. maild serves it on the same
+// port as the API, from the copy embedded at build time.
+type WebConfig struct {
+	// Root, when set, serves the dashboard from this directory (the output of
+	// `npm run build` in frontend/) instead of the embedded copy
+	Root string `yaml:"root"`
 }
 
 // LoggerConfig defines logging settings
@@ -100,6 +109,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if envJWTSecret := os.Getenv("MAIL_JWT_SECRET"); envJWTSecret != "" {
 		cfg.Auth.JWTSecret = envJWTSecret
+	}
+	if envWebRoot := os.Getenv("MAIL_WEB_ROOT"); envWebRoot != "" {
+		cfg.Web.Root = envWebRoot
 	}
 }
 

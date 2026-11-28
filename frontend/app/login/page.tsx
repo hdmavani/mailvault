@@ -1,10 +1,10 @@
 "use client"
 
-import { Suspense, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Loader2 } from 'lucide-react'
 import { MailServiceAPI } from '@/lib/api'
-import { setToken } from '@/lib/auth'
+import { getToken, setToken } from '@/lib/auth'
 import { APP_NAME } from '@/lib/brand'
 import { Brand } from '@/components/layout/Sidebar'
 import { errorMessage } from '@/lib/format'
@@ -20,6 +20,12 @@ function LoginForm() {
     const router = useRouter()
     const sessionEnded = useSearchParams().get('session') === 'expired'
 
+    // Already signed in: go straight to the inbox. An expired token is
+    // cleared by the first API call that gets a 401, so this can't loop.
+    useEffect(() => {
+        if (getToken()) router.replace('/')
+    }, [router])
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
         setError('')
@@ -29,7 +35,6 @@ function LoginForm() {
             const { token } = await MailServiceAPI.login(username, password)
             setToken(token)
             router.push('/')
-            router.refresh()
         } catch (err) {
             setError(errorMessage(err))
             setLoading(false)

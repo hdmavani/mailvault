@@ -39,8 +39,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 // handleUpdateSettings updates settings
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var input map[string]string
-	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
+	if !decodeJSON(w, r, &input) {
 		return
 	}
 

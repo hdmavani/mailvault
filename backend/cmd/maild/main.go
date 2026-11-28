@@ -22,6 +22,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/settings"
 	"github.com/hdmavani/mailvault/internal/templates"
 	"github.com/hdmavani/mailvault/internal/user"
+	"github.com/hdmavani/mailvault/internal/webui"
 	"github.com/hdmavani/mailvault/pkg/logger"
 )
 
@@ -111,8 +112,18 @@ func main() {
 	tokenRepo := apitoken.NewRepository(database)
 	authService := auth.NewService(userRepo, tokenRepo, cfg)
 
+	// The dashboard, served on the same port as the API
+	web, err := webui.New(cfg.Web.Root)
+	if err != nil {
+		log.Error("failed to load the dashboard", "error", err)
+		os.Exit(1)
+	}
+	if !web.Built() {
+		log.Warn("this build has no dashboard; only the API is served (build with scripts/build.sh, or set web.root)")
+	}
+
 	// Create HTTP server
-	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tokenRepo, authService, mailStore, cfIPChecker, hmacVerifier)
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tokenRepo, authService, mailStore, cfIPChecker, hmacVerifier, web)
 
 	// Start HTTP server in goroutine
 	serverErr := make(chan error, 1)

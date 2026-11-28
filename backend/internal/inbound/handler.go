@@ -1,9 +1,9 @@
 package inbound
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -130,25 +130,39 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Read email body into memory (we need it for HMAC verification)
-	// In a future optimization, we could verify HMAC while streaming to disk using io.TeeReader
-	emailBody, err := io.ReadAll(io.LimitReader(r.Body, h.config.Storage.MaxSizeBytes))
+	// The secret and timestamp are checked before any of the body is read
+	check, err := h.hmacVerifier.Begin(domainSecret, timestamp, signature)
 	if err != nil {
-		h.logger.ErrorContext(ctx, "failed to read email body", "error", err)
-		http.Error(w, "Failed to read email", http.StatusInternalServerError)
+		h.rejectSignature(w, r, domain, mailbox, timestamp, err)
 		return
 	}
 
-	// Verify HMAC signature
-	if err := h.hmacVerifier.Verify(domainSecret, timestamp, signature, emailBody); err != nil {
-		h.logger.AuditSecurityViolation(ctx, "hmac_failure", err.Error(), security.ClientIP(r))
-		h.logger.WarnContext(ctx, "rejected: HMAC verification failed",
+	// Stream the body to disk through the signature check; it is kept only
+	// if the signature matches. Never held in memory, so concurrent large
+	// messages can't exhaust it.
+	body := http.MaxBytesReader(w, r.Body, h.config.Storage.MaxSizeBytes)
+	var signatureErr error
+	storeResult, err := h.mailStore.StoreVerified(ctx, domain, mailbox, io.TeeReader(body, check), func() error {
+		signatureErr = check.Verify()
+		return signatureErr
+	})
+	if signatureErr != nil {
+		h.rejectSignature(w, r, domain, mailbox, timestamp, signatureErr)
+		return
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		h.logger.WarnContext(ctx, "rejected: email too large",
 			"domain", domain,
 			"mailbox", mailbox,
-			"timestamp", timestamp,
-			"error", err.Error(),
+			"max_size", h.config.Storage.MaxSizeBytes,
 			"client_ip", security.ClientIP(r))
-		http.Error(w, "Invalid signature", http.StatusForbidden)
+		http.Error(w, "Email too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	if err != nil {
+		h.logger.ErrorContext(ctx, "failed to store email", "error", err)
+		http.Error(w, "Failed to store email", http.StatusInternalServerError)
 		return
 	}
 
@@ -161,17 +175,6 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 				"mailbox", mailbox, "error", err)
 			ownerID = ""
 		}
-	}
-
-	// Store email to disk
-	// Create a reader from the bytes we already read
-	emailReader := io.NopCloser(bytes.NewReader(emailBody))
-
-	storeResult, err := h.mailStore.Store(ctx, domain, mailbox, emailReader)
-	if err != nil {
-		h.logger.ErrorContext(ctx, "failed to store email", "error", err)
-		http.Error(w, "Failed to store email", http.StatusInternalServerError)
-		return
 	}
 
 	// Parse headers from saved .eml file
@@ -224,4 +227,17 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(response)
+}
+
+// rejectSignature answers a request whose signature or timestamp is wrong
+func (h *Handler) rejectSignature(w http.ResponseWriter, r *http.Request, domain, mailbox, timestamp string, err error) {
+	ctx := r.Context()
+	h.logger.AuditSecurityViolation(ctx, "hmac_failure", err.Error(), security.ClientIP(r))
+	h.logger.WarnContext(ctx, "rejected: HMAC verification failed",
+		"domain", domain,
+		"mailbox", mailbox,
+		"timestamp", timestamp,
+		"error", err.Error(),
+		"client_ip", security.ClientIP(r))
+	http.Error(w, "Invalid signature", http.StatusForbidden)
 }

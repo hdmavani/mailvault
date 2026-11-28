@@ -13,9 +13,13 @@ the variables in [Inputs](#inputs).
 ```
 Sender → Cloudflare MX → Email Worker (one per domain) ──HTTPS + HMAC──┐
                                                                        ▼
-Browser ──HTTPS──► nginx ─┬─ /api/*, /health ─► maild      127.0.0.1:9876 ─► SQLite + .eml files
-                          └─ everything else ─► dashboard  127.0.0.1:9877
+Browser ──HTTPS──► nginx ──► maild 127.0.0.1:9876 ─► SQLite + .eml files
+                              ├─ /api/*, /health → API
+                              └─ everything else → dashboard (embedded in the binary)
 ```
+
+maild is one binary and one service: it serves the dashboard and the API on the same port, so
+the dashboard calls `/api` on its own origin and there is no API or frontend URL to configure.
 
 The server opens **no mail ports**. Mail model:
 
@@ -35,7 +39,7 @@ The server opens **no mail ports**. Mail model:
 **Don't:**
 - Commit, print to logs, or paste into chat any secret (`jwt_secret`, HMAC secrets, SMTP passwords).
   Hand the first admin password to the operator privately, once.
-- Open ports 25/465/587, or bind maild or the dashboard to a public interface. Only nginx listens publicly.
+- Open ports 25/465/587, or bind maild to a public interface. Only nginx listens publicly.
 - Change `security.trusted_proxies` unless nginx runs on a different host than maild.
 - Delete `mail.db` or the mailstore. The `.eml` files are the source of truth.
 - Overwrite an existing install without asking. Check first with `systemctl status maild`.
@@ -60,17 +64,16 @@ For sending (Step 10), the operator also supplies their SMTP provider's **host, 
 password**. Ask for them when you reach that step. Without them the domain is receive-only, plus
 mail between users on this server.
 
-The server needs Linux with systemd, `sudo`, `nginx`, `curl`, `tar`, `openssl`, `sqlite3`, and
-**Node.js 20.9+** (22 recommended) for the dashboard. Go and npm are only needed when
-[building from source](#b-build-from-source).
+The server needs Linux with systemd, `sudo`, `nginx`, `curl`, `tar`, `openssl` and `sqlite3`.
+Node.js is not needed at runtime: the dashboard is built into `maild`. Go and Node.js 20.9+ (npm)
+are only needed when [building from source](#b-build-from-source).
 
 ## Layout
 
 | Path | What |
 |---|---|
-| `/opt/mailservice/releases/<version>/` | unpacked backend release (`bin/maild`, `bin/create-admin`) |
-| `/opt/mailservice/web/<version>/` | unpacked dashboard release (`server.js`) |
-| `/opt/mailservice/current`, `/opt/mailservice/web/current` | symlinks to the active versions |
+| `/opt/mailservice/releases/<version>/` | unpacked release (`bin/maild` with the dashboard inside, `bin/create-admin`) |
+| `/opt/mailservice/current` | symlink to the active version |
 | `/etc/mailservice/maild.yaml` | configuration, mode `600`, owned by `mailservice` |
 | `/var/lib/mailservice/mail.db` | SQLite metadata (rebuildable from the `.eml` files) |
 | `/var/lib/mailservice/mailstore/` | raw `.eml` files, the source of truth |
@@ -84,7 +87,7 @@ The server needs Linux with systemd, `sudo`, `nginx`, `curl`, `tar`, `openssl`, 
 sudo useradd --system --home /var/lib/mailservice --shell /usr/sbin/nologin mailservice || true
 sudo install -d -o mailservice -g mailservice -m 750 /var/lib/mailservice /var/lib/mailservice/mailstore
 sudo install -d -o root -g mailservice -m 750 /etc/mailservice
-sudo install -d -m 755 /opt/mailservice/releases /opt/mailservice/web
+sudo install -d -m 755 /opt/mailservice/releases
 sudo install -d -m 700 /var/backups/mailservice
 ```
 
@@ -92,49 +95,39 @@ sudo install -d -m 700 /var/backups/mailservice
 
 #### A. Install from a release
 
-Each release has `mailservice-<version>-linux-<arch>.tar.gz` (maild, create-admin, example
-configs, the Worker), `mailservice-web-<version>.tar.gz` (the dashboard, built for same-origin
-use on any hostname), and `SHA256SUMS`.
+Each release has `mailservice-<version>-linux-<arch>.tar.gz` (maild with the dashboard built in,
+create-admin, example configs, the Worker) and `SHA256SUMS`.
 
 ```bash
 cd "$(mktemp -d)"
 base="https://github.com/$REPO/releases/download/$VERSION"
 curl -fLO "$base/mailservice-$VERSION-linux-$ARCH.tar.gz"
-curl -fLO "$base/mailservice-web-$VERSION.tar.gz"
 curl -fLO "$base/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS     # must print OK for both files
+sha256sum --check --ignore-missing SHA256SUMS     # must print OK
 
 sudo tar -xzf "mailservice-$VERSION-linux-$ARCH.tar.gz" -C /opt/mailservice/releases
 sudo mv "/opt/mailservice/releases/mailservice-$VERSION-linux-$ARCH" "/opt/mailservice/releases/$VERSION"
-sudo tar -xzf "mailservice-web-$VERSION.tar.gz" -C /opt/mailservice/web
-sudo mv "/opt/mailservice/web/mailservice-web-$VERSION" "/opt/mailservice/web/$VERSION"
 
 sudo ln -sfn "/opt/mailservice/releases/$VERSION" /opt/mailservice/current
-sudo ln -sfn "/opt/mailservice/web/$VERSION" /opt/mailservice/web/current
 /opt/mailservice/current/bin/maild -version        # check: prints $VERSION
 ```
 
 #### B. Build from source
 
 Use this only when no release fits (for example an unreleased commit). It needs Go (the version
-in `backend/go.mod`) and npm.
+in `backend/go.mod`) and Node.js 20.9+ with npm. `scripts/build.sh` builds the dashboard, embeds
+it and builds `maild` and `create-admin`.
 
 ```bash
 git clone "https://github.com/$REPO.git" /tmp/mailservice-src && cd /tmp/mailservice-src
 VERSION=$(git describe --tags --always)
-out="/opt/mailservice/releases/$VERSION"; web="/opt/mailservice/web/$VERSION"
-(cd backend && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o bin/maild ./cmd/maild \
-             && CGO_ENABLED=0 go build -trimpath -o bin/create-admin ./cmd/create-admin)
+out="/opt/mailservice/releases/$VERSION"
+VERSION="$VERSION" scripts/build.sh                  # → backend/bin/maild, backend/bin/create-admin
 sudo install -d "$out/bin" "$out/configs" "$out/worker"
 sudo cp backend/bin/maild backend/bin/create-admin "$out/bin/"
 sudo cp backend/configs/*.example* "$out/configs/"; sudo cp worker/index.js worker/wrangler.toml "$out/worker/"
-(cd frontend && npm ci && NEXT_PUBLIC_API_URL= NEXT_OUTPUT=standalone npm run build)
-sudo install -d "$web/.next" && sudo cp -a frontend/.next/standalone/. "$web/" && sudo cp -a frontend/.next/static "$web/.next/static"
-sudo ln -sfn "$out" /opt/mailservice/current && sudo ln -sfn "$web" /opt/mailservice/web/current
+sudo ln -sfn "$out" /opt/mailservice/current
 ```
-
-`NEXT_PUBLIC_API_URL=` (empty) makes the dashboard call `/api` on its own origin. Leave it
-empty when nginx serves both, as below.
 
 ### 3. Configure maild
 
@@ -152,9 +145,9 @@ sudo grep -nE 'CHANGE_ME|\./' /etc/mailservice/maild.yaml   # check: prints noth
 ```
 
 maild refuses to start while `jwt_secret` is still the placeholder. Keep `host: "127.0.0.1"` and
-`port: 9876`. The nginx config and the dashboard expect them.
+`port: 9876`. The nginx config expects them.
 
-### 4. Services
+### 4. Service
 
 ```bash
 sudo tee /etc/systemd/system/maild.service >/dev/null <<'EOF'
@@ -181,31 +174,10 @@ PrivateTmp=true
 WantedBy=multi-user.target
 EOF
 
-sudo tee /etc/systemd/system/mailservice-web.service >/dev/null <<'EOF'
-[Unit]
-Description=MailService dashboard
-After=network-online.target maild.service
-
-[Service]
-User=mailservice
-Group=mailservice
-WorkingDirectory=/opt/mailservice/web/current
-Environment=NODE_ENV=production
-Environment=HOSTNAME=127.0.0.1
-Environment=PORT=9877
-ExecStart=/usr/bin/env node server.js
-Restart=on-failure
-RestartSec=5s
-NoNewPrivileges=true
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
 sudo systemctl daemon-reload
-sudo systemctl enable --now maild mailservice-web
+sudo systemctl enable --now maild
 curl -fsS http://127.0.0.1:9876/health                     # check: {"status":"ok"}
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9877/login   # check: 200
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9876/login   # check: 200 (the dashboard)
 ```
 
 If maild doesn't start, read `sudo journalctl -u maild -n 50`. It fails loudly with the reason.
@@ -226,6 +198,7 @@ hostname is proxied by Cloudflare, a Cloudflare Origin Certificate with SSL mode
 sudo nginx -t && sudo systemctl reload nginx
 curl -fsS "https://$HOST/health"                                  # check: {"status":"ok"} (may be routed by your proxy)
 curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/api/me"   # check: 401 (API reachable, needs login)
+curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/login"    # check: 200 (dashboard)
 ```
 
 ### 6. First admin
@@ -335,14 +308,13 @@ stamp=$(date +%Y%m%d-%H%M%S); dest=/var/backups/mailservice/$stamp
 sudo install -d -m 700 "$dest"
 sudo sqlite3 /var/lib/mailservice/mail.db ".backup '$dest/mail.db'"
 sudo cp /etc/mailservice/maild.yaml "$dest/"
-readlink /opt/mailservice/current     | sudo tee "$dest/previous-backend" >/dev/null
-readlink /opt/mailservice/web/current | sudo tee "$dest/previous-web" >/dev/null
+readlink /opt/mailservice/current | sudo tee "$dest/previous-backend" >/dev/null
 ```
 
-Then repeat [Step 2](#2-get-the-software) for the new `VERSION` (it swaps the `current` symlinks) and restart:
+Then repeat [Step 2](#2-get-the-software) for the new `VERSION` (it swaps the `current` symlink) and restart:
 
 ```bash
-sudo systemctl restart maild mailservice-web
+sudo systemctl restart maild
 /opt/mailservice/current/bin/maild -version               # check: new version
 curl -fsS http://127.0.0.1:9876/health                    # check: {"status":"ok"}
 sudo journalctl -u maild -n 30 --no-pager                 # check: no errors after "starting"
@@ -351,18 +323,46 @@ sudo journalctl -u maild -n 30 --no-pager                 # check: no errors aft
 The mailstore isn't copied: `.eml` files are only ever added, and the database can be rebuilt
 from them. Back it up separately (for example nightly `rsync`) as part of normal operations.
 
+### Upgrading from a release with a separate dashboard service
+
+Older releases ran the dashboard as its own Node.js service (`mailservice-web` on port 9877, from a
+`mailservice-web-<version>.tar.gz` archive), with nginx splitting traffic between the two ports.
+maild now serves the dashboard itself. Once the new maild runs and
+`curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9876/login` prints `200`:
+
+```bash
+# Send everything to maild: replace the site config with the new example
+sudo cp /etc/nginx/sites-available/mailservice "$dest/nginx-mailservice.conf"   # keep the old one
+sudo cp /opt/mailservice/current/configs/nginx.conf.example /etc/nginx/sites-available/mailservice
+sudo sed -i "s/mail\.example\.com/$HOST/g" /etc/nginx/sites-available/mailservice
+```
+
+Put back the `ssl_certificate` lines from the saved copy if they differ, then:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+curl -s -o /dev/null -w '%{http_code}\n' "https://$HOST/login"     # check: 200
+sudo systemctl disable --now mailservice-web
+sudo mv /etc/systemd/system/mailservice-web.service "$dest/" && sudo systemctl daemon-reload
+```
+
+`/opt/mailservice/web/` is no longer used. Keep it until you no longer need to roll back past this
+upgrade, then remove it. A dashboard `.env.production` with `NEXT_PUBLIC_API_URL` is no longer read.
+
 ## Rollback
 
 ```bash
 dest=/var/backups/mailservice/<stamp>                       # the backup taken before the upgrade
-sudo systemctl stop maild mailservice-web
+sudo systemctl stop maild
 sudo ln -sfn "$(cat "$dest/previous-backend")" /opt/mailservice/current
-sudo ln -sfn "$(cat "$dest/previous-web")" /opt/mailservice/web/current
 # Only if the new version ran migrations, i.e. the release notes mention a schema change:
 sudo rm -f /var/lib/mailservice/mail.db-wal /var/lib/mailservice/mail.db-shm
 sudo install -o mailservice -g mailservice -m 640 "$dest/mail.db" /var/lib/mailservice/mail.db
-sudo systemctl start maild mailservice-web
+sudo systemctl start maild
 ```
+
+Rolling back past the upgrade that merged the dashboard into maild also needs the old
+`mailservice-web` service and nginx config back (both saved in `$dest`, see above).
 
 Restoring the database loses metadata for mail received since the backup. The `.eml` files are
 still on disk. Ask the operator before restoring.
@@ -375,6 +375,6 @@ still on disk. Ask the operator before restoring.
 git tag v1.2.3 && git push origin v1.2.3     # v1.3.0-rc.1 style tags become pre-releases
 ```
 
-It runs the CI checks, builds static `maild` and `create-admin` for linux/amd64 and
-linux/arm64, builds the dashboard as a standalone Node server, and attaches the archives
-and `SHA256SUMS` to a GitHub Release with generated notes.
+It runs the CI checks, builds the dashboard once as static files, embeds it in static `maild`
+binaries for linux/amd64 and linux/arm64 (with `create-admin`), and attaches the archives and
+`SHA256SUMS` to a GitHub Release with generated notes.

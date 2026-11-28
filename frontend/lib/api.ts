@@ -141,14 +141,11 @@ export interface NewAgentToken {
   password: string; // the account password, confirmed again
 }
 
-// Unset: talk to a local maild (npm run dev). Set to "" (release builds):
-// same origin, with nginx proxying /api to maild.
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:9876';
-
-// The MCP endpoint agent harnesses connect to
+// The MCP endpoint agent harnesses connect to. maild serves the dashboard
+// and the API on one origin, so it is this page's origin.
 export function mcpEndpoint(): string {
-  const base = API_URL || (typeof window !== "undefined" ? window.location.origin : "");
-  return `${base.replace(/\/$/, "")}/api/mcp`;
+  const base = typeof window !== "undefined" ? window.location.origin : "";
+  return `${base}/api/mcp`;
 }
 
 export class ApiError extends Error {
@@ -166,7 +163,9 @@ async function send(path: string, { json, headers, ...init }: RequestOptions = {
   if (token) h.set("Authorization", `Bearer ${token}`);
   if (json !== undefined) h.set("Content-Type", "application/json");
 
-  const response = await fetch(`${API_URL}${path}`, {
+  // Same origin: maild serves the dashboard (`npm run dev` proxies /api to a
+  // local maild; see next.config.ts)
+  const response = await fetch(path, {
     cache: "no-store",
     ...init,
     headers: h,

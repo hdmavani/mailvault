@@ -38,9 +38,22 @@ func safeComponent(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
 }
 
+// incomingDir holds messages while they are written, under the store root
+// so the final rename stays on one filesystem. Nothing in it is mail.
+const incomingDir = ".incoming"
+
 // Store saves an email stream to disk with deterministic path
 // Path format: {domain}/{mailbox}/YYYY/MM/{uuid}.eml
 func (s *Store) Store(ctx context.Context, domain, mailbox string, emailStream io.Reader) (*StoreResult, error) {
+	return s.StoreVerified(ctx, domain, mailbox, emailStream, nil)
+}
+
+// StoreVerified streams an email to disk like Store, but calls verify once
+// the whole stream has been written and keeps the message only if it returns
+// nil; its error is then returned as is. Until then the message sits in a
+// private staging folder, so a request that fails verification leaves
+// nothing behind, not even its mailbox folder.
+func (s *Store) StoreVerified(ctx context.Context, domain, mailbox string, emailStream io.Reader, verify func() error) (*StoreResult, error) {
 	if !safeComponent(domain) || !safeComponent(mailbox) {
 		return nil, ErrInvalidPath
 	}
@@ -64,14 +77,11 @@ func (s *Store) Store(ctx context.Context, domain, mailbox string, emailStream i
 		return nil, ErrInvalidPath
 	}
 
-	// Create directories if they don't exist
-	dir := filepath.Dir(absolutePath)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)
+	staging := filepath.Join(s.rootPath, incomingDir)
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		return nil, fmt.Errorf("failed to create directory %s: %w", staging, err)
 	}
-
-	// Create temporary file in the same directory (for atomic rename)
-	tempFile, err := os.CreateTemp(dir, ".eml-temp-*")
+	tempFile, err := os.CreateTemp(staging, emailID+"-*.eml")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create temp file: %w", err)
 	}
@@ -85,10 +95,16 @@ func (s *Store) Store(ctx context.Context, domain, mailbox string, emailStream i
 		}
 	}()
 
-	// Stream email to temp file
-	bytesWritten, err := io.Copy(tempFile, emailStream)
+	// Stream email to temp file; stop early if the request is abandoned
+	bytesWritten, err := io.Copy(tempFile, contextReader{ctx, emailStream})
 	if err != nil {
 		return nil, fmt.Errorf("failed to write email to disk: %w", err)
+	}
+
+	if verify != nil {
+		if err := verify(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Sync to ensure data is written to disk
@@ -100,18 +116,37 @@ func (s *Store) Store(ctx context.Context, domain, mailbox string, emailStream i
 	if err := tempFile.Close(); err != nil {
 		return nil, fmt.Errorf("failed to close temp file: %w", err)
 	}
-	tempFile = nil // Prevent deferred cleanup
 
+	// Only now does the mailbox get a folder
+	dir := filepath.Dir(absolutePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
 	// Atomic rename to final location
 	if err := os.Rename(tempPath, absolutePath); err != nil {
 		return nil, fmt.Errorf("failed to rename temp file: %w", err)
 	}
+	tempFile = nil // Prevent deferred cleanup
 
 	return &StoreResult{
 		ID:       emailID,
 		FilePath: relativePath,
 		Size:     bytesWritten,
 	}, nil
+}
+
+// contextReader stops reading once ctx is done, so a client that goes away
+// mid-upload doesn't keep a write going
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // Get retrieves the absolute path for an email file

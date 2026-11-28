@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -274,6 +275,11 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The relay may take up to MaxSendTime. Without more time the server's
+	// 30s write timeout would drop the reply to a send that succeeded, and
+	// the user, seeing an error, would send it again.
+	allowTime(w, outbound.MaxSendTime+time.Minute)
+
 	if sendReq.Attachments, err = readAttachments(files); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -301,7 +307,7 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to build email", http.StatusInternalServerError)
 		return
 	}
-	storeResult, err := s.mailStore.Store(ctx, domainName, "sent", strings.NewReader(string(stored)))
+	storeResult, err := s.mailStore.Store(ctx, domainName, "sent", bytes.NewReader(stored))
 	if err != nil {
 		s.logger.ErrorContext(ctx, "failed to store sent email to disk", "error", err)
 		http.Error(w, "Failed to save email", http.StatusInternalServerError)

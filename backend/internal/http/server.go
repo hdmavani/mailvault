@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -38,6 +39,7 @@ type Server struct {
 	mailStore    *mailstore.Store
 	cfIPChecker  *security.CloudflareIPChecker
 	hmacVerifier *security.HMACVerifier
+	web          http.Handler // the dashboard; every path no route claims
 	httpServer   *http.Server
 
 	// Messages each agent token may send per window (see limitAgentSends)
@@ -59,6 +61,7 @@ func New(
 	mailStore *mailstore.Store,
 	cfIPChecker *security.CloudflareIPChecker,
 	hmacVerifier *security.HMACVerifier,
+	web http.Handler,
 ) *Server {
 	return &Server{
 		config:       cfg,
@@ -75,6 +78,7 @@ func New(
 		cfIPChecker:  cfIPChecker,
 		hmacVerifier: hmacVerifier,
 		agentSends:   security.NewAttemptLimiter(maxAgentSends, agentSendWindow),
+		web:          web,
 	}
 }
 
@@ -87,7 +91,18 @@ func (s *Server) Routes() http.Handler {
 	router.Use(s.cfIPChecker.ResolveAddresses)
 	router.Use(s.requestLogger)
 	router.Use(s.panicRecovery)
-	router.Use(s.corsMiddleware)
+
+	// The dashboard is served from this same origin, so there are no CORS
+	// headers: browsers refuse cross-site calls to the API. Every path the
+	// routes below don't claim belongs to the dashboard, except under /api,
+	// where an unknown path stays a plain 404.
+	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if s.web == nil || r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+		s.web.ServeHTTP(w, r)
+	})
 
 	// Health check (no auth required)
 	router.Get("/health", s.handleHealth)

@@ -38,6 +38,9 @@ frontend/.env.local
 frontend/.env.production.local
 frontend/.env.development.local
 frontend/out/
+# Dashboard embedded in maild by scripts/build.sh (only its README is tracked)
+/backend/internal/webui/dist/*
+!/backend/internal/webui/dist/README.md
 
 # Mail Store (Local dev)
 /mailstore/

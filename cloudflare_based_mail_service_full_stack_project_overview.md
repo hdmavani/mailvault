@@ -115,6 +115,13 @@ Key services:
 
 A private admin‑style web UI.
 
+Delivery: the dashboard is a static export of `frontend/` (Next.js
+`output: 'export'`, no Node server) embedded in the `maild` binary
+(`internal/webui`, built by `scripts/build.sh`). maild serves it and the API on
+one port: `/api/*` and `/health` are the API, every other path is the
+dashboard. The dashboard calls `/api` on its own origin, so there is no API URL
+to configure and the API sends no CORS headers.
+
 Features:
 - Inbox per domain
 - Mail list view
@@ -220,6 +227,7 @@ Outbound:
 
 Frontend:
 - Auth‑protected dashboard
+- Same origin as the API; no CORS, so browsers refuse cross‑site API calls
 - CSRF protection
 - Rate limits on destructive actions
 
@@ -422,8 +430,10 @@ signature = HMAC_SHA256(
 ```
 
 Validation rules:
-- Timestamp max skew: ±300s
+- Timestamp max skew: ±300s, checked before the body is read
 - Signature mismatch → 403
+- Each signature is accepted once; a replayed request within the skew window → 403
+- The body is streamed through the HMAC check to a staging file and kept only if it matches; never buffered in memory
 
 ---
 
@@ -641,6 +651,10 @@ mail-service/
 │   │   ├── search/
 │   │   │   └── search.go
 │   │   │
+│   │   ├── webui/          # serves the embedded dashboard
+│   │   │   ├── webui.go
+│   │   │   └── dist/       # filled by scripts/build.sh
+│   │   │
 │   │   └── db/
 │   │       ├── db.go
 │   │       └── migrations/
@@ -667,8 +681,8 @@ mail-service/
 │   └── index.js
 │
 ├── scripts/
-│   ├── deploy-backend.sh
-│   └── deploy-frontend.sh
+│   ├── build.sh            # dashboard + maild → one binary
+│   └── deploy-backend.sh
 │
 ├── AGENTS.md
 ├── CLAUDE.md
@@ -878,7 +892,7 @@ These tools save you during incidents.
 
 ## Design Principles
 
-- One binary
+- One binary (API and dashboard on one port)
 - No circular dependencies
 - Disk before database
 - Dumb edge, strict core
