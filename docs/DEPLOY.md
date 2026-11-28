@@ -234,6 +234,16 @@ Each Worker holds one domain's HMAC secret, so deploy one Worker per mail domain
 This needs Cloudflare access: an operator runs `npx wrangler login`, or provides
 `CLOUDFLARE_API_TOKEN` (with Workers Scripts: Edit permission) in the environment.
 
+**Or let the dashboard do Steps 8 and 9.** Once maild is reachable at `https://$HOST`, the
+operator opens Settings → Domains → Setup guide there, pastes a Cloudflare API token under
+**Connect automatically**, and maild deploys `mailservice-inbound-<domain>` with both secrets,
+enables Email Routing and sets the catch-all to the Worker. The token needs Zone › Zone › Read,
+Zone › Zone Settings › Edit, Zone › Email Routing Rules › Edit and Account › Workers Scripts ›
+Edit, limited to the mail domains. maild uses it for that one request and never stores or logs
+it. The operator creates and pastes the token; an agent never asks for it. Each step reports its
+result, and the run is safe to repeat (for example after rotating the domain's secret). Then
+skip to Step 10.
+
 ```bash
 cp -r /opt/mailservice/current/worker "/tmp/worker-$MAIL_DOMAIN" && cd "/tmp/worker-$MAIL_DOMAIN"
 sed -i "s/^name = .*/name = \"mailservice-inbound-${MAIL_DOMAIN//./-}\"/" wrangler.toml

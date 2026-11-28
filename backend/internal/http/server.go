@@ -195,6 +195,8 @@ func (s *Server) Routes() http.Handler {
 				r.Post("/api/domains", s.handleCreateDomain)
 				r.Put("/api/domains/{id}", s.handleUpdateDomain)
 				r.Delete("/api/domains/{id}", s.handleDeleteDomain)
+				// One-time Cloudflare setup with a token that is not kept
+				r.Post("/api/domains/{id}/cloudflare", s.handleConnectCloudflare)
 
 				// Settings Management
 				r.Get("/api/settings", s.handleGetSettings)

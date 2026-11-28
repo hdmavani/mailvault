@@ -148,6 +148,20 @@ export function mcpEndpoint(): string {
   return `${base}/api/mcp`;
 }
 
+// The outcome of one Cloudflare setup step
+export interface CloudflareStep {
+  id: "zone" | "worker" | "routing" | "catch_all";
+  title: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface CloudflareConnectResult {
+  ok: boolean;
+  worker: string;
+  steps: CloudflareStep[];
+}
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -291,6 +305,9 @@ export const MailServiceAPI = {
   updateDomain: (id: string, updates: { hmac_secret?: string; outbound_provider?: string; outbound_config?: OutboundConfig }) =>
     json<Domain>(`/api/domains/${id}`, { method: "PUT", json: updates }),
   deleteDomain: (id: string) => done(`/api/domains/${id}`, { method: "DELETE" }),
+  // One-time Cloudflare setup; the token is used for this request and not kept
+  connectCloudflare: (id: string, input: { api_token: string; inbound_url: string }) =>
+    json<CloudflareConnectResult>(`/api/domains/${id}/cloudflare`, { method: "POST", json: input }),
 };
 
 // Operator-only endpoints; the backend answers 403 for everyone else

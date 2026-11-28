@@ -11,6 +11,8 @@ import { segmentItem, segmentTrack } from "@/components/ui/Segmented";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CopyField } from "@/components/ui/CopyButton";
 import { CodeBlock } from "@/components/ui/CodeBlock";
+import { useAuth } from "@/lib/context/AuthContext";
+import { CloudflareConnect } from "@/components/domains/CloudflareConnect";
 
 const WORKER_NAME = "mailservice-inbound";
 
@@ -78,6 +80,7 @@ export function SetupGuide({ script }: { script: string | null }) {
     const router = useRouter();
     const params = useSearchParams();
     const { domains, isLoading, setCurrentDomain } = useDomain();
+    const { isAdmin } = useAuth();
     const [method, setMethod] = useState<"dashboard" | "cli">("dashboard");
 
     const domain = domains.find((d) => d.id === params.get("domain")) ?? domains[0];
@@ -134,6 +137,12 @@ export function SetupGuide({ script }: { script: string | null }) {
                     Cloudflare plan. Sending to outside addresses uses your own SMTP provider (step 7).
                 </p>
             </div>
+
+            {isAdmin && <CloudflareConnect domain={domain} inboundUrl={inboundUrl} />}
+
+            <p className="text-[13px] text-muted-foreground">
+                {isAdmin ? "Or do it by hand, step by step:" : "Step by step:"}
+            </p>
 
             <ol>
                 <Step n={1} title="Put the domain on Cloudflare">

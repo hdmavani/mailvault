@@ -114,7 +114,11 @@ go build -o create-admin ./cmd/create-admin
 Each account is given one or more addresses (`alice@example.com`, `sales@example.com`) and reads and sends only as those. Several people can share a domain. Admins read every mailbox and can send as any address on a configured domain. Mail for an address no one holds is still stored; admins see it, and it moves to whoever is given that address first. Removing an address, or deleting an account, never hands that person's existing mail to someone else.
 
 ### Cloudflare Worker
-The dashboard walks through this for each domain (**Settings → Domains → Setup guide**): DNS records, the worker script, its two secrets and the routing rule. Each domain has its own signing secret, so each gets its own worker. From the command line:
+The dashboard walks through this for each domain (**Settings → Domains → Setup guide**): DNS records, the worker script, its two secrets and the routing rule. Each domain has its own signing secret, so each gets its own worker.
+
+**Connect automatically:** on the same page an admin can paste a Cloudflare API token (Zone › Zone › Read, Zone › Zone Settings › Edit, Zone › Email Routing Rules › Edit, Account › Workers Scripts › Edit). maild then deploys the Worker with the domain's secrets, turns on Email Routing and points the catch-all at the Worker. The token is used for that one request and never stored, so a compromised server holds no Cloudflare credentials.
+
+From the command line:
 ```bash
 cd worker
 

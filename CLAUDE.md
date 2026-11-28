@@ -80,6 +80,7 @@ mail-service/
 - Disk before database (DB can be rebuilt from `.eml` files)
 - Nothing in `pkg/` may import `internal/`
 - Keep Workers dumb—no parsing, storage, or business logic
+- Cloudflare setup from the dashboard (`internal/cloudflare`, `POST /api/domains/{id}/cloudflare`, admin and session only): the admin pastes an API token for one run; maild uploads the Worker (`backend/internal/cloudflare/worker.js`, a copy of `worker/index.js` kept identical by a test) with `HMAC_KEY`/`INBOUND_API` as `secret_text` bindings, enables Email Routing and points the catch-all at it. The token is never stored or logged, and only sent to `api.cloudflare.com`. When you change `worker/index.js`, copy it over
 - Multi-domain support from day one
 - Mailbox isolation: an admin assigns addresses to users (`internal/mailbox`). Inbound mail gets `emails.owner_id` from the address that received it ("" when no one holds it). Every email read goes through `email.Viewer`: users see only their own mail, other IDs answer 404; admins (`Viewer.All`) see everything
 - Users send and save drafts only as their own addresses; admins as any address on a configured domain

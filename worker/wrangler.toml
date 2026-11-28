@@ -6,6 +6,9 @@
 #           npx wrangler secret put INBOUND_API   (https://<your host>/api/inbound/email)
 #
 # Then route mail to it: Email Routing > Routing rules > Catch-all > Send to a Worker.
+#
+# Or skip all of this: Settings > Domains > Setup guide > Connect automatically
+# deploys this script (embedded in maild) and sets up routing with an API token.
 name = "mailservice-inbound"
 main = "index.js"
 compatibility_date = "2025-01-01"
