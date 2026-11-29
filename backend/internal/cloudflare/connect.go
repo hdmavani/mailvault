@@ -298,9 +298,15 @@ func explain(err error, perm, domain string) string {
 	if perm == "" || !IsDenied(err) {
 		return msg
 	}
+	// Editing the token in Cloudflare keeps its value, so a saved token
+	// needs no change here: fix it there and connect again
+	const fix = ". To fix it, open the token in Cloudflare (My Profile › API Tokens, or Manage Account › API Tokens), " +
+		"choose Edit, %s, save, and connect again; the token keeps working, nothing to change here"
 	if zonePerms[perm] {
-		return msg + ". The token needs " + perm + " in a zone policy whose resources include " + domain +
-			" (account permissions such as Email Routing Addresses don't cover it)"
+		return msg + ". The token needs " + perm + " for " + domain + ", in a zone policy (account permissions such as " +
+			"Email Routing Addresses don't cover it)" +
+			fmt.Sprintf(fix, "add "+domain+" (or All zones) to the zone policy's resources and make sure it has "+perm)
 	}
-	return msg + ". The token needs " + perm + " in an account policy for the account that holds " + domain
+	return msg + ". The token needs " + perm + " for the account that holds " + domain +
+		fmt.Sprintf(fix, "add "+perm+" to its account policy for that account")
 }
