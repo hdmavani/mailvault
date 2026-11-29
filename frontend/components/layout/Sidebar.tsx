@@ -44,12 +44,22 @@ const folders = [
 ]
 
 // A monogram and the name; the mark inverts with the theme
+// The square with the product's initial; className sizes it (login uses a large one)
+export function BrandMark({ className }: { className?: string }) {
+    return (
+        <span
+            className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-foreground text-[11px] font-bold text-background", className)}
+            aria-hidden
+        >
+            {APP_NAME.charAt(0).toUpperCase()}
+        </span>
+    )
+}
+
 export function Brand() {
     return (
         <Link href="/" className="flex items-center gap-2 rounded-sm text-sm font-semibold tracking-tight">
-            <span className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-foreground text-[11px] font-bold text-background" aria-hidden>
-                {APP_NAME.charAt(0).toUpperCase()}
-            </span>
+            <BrandMark />
             {APP_NAME}
         </Link>
     )

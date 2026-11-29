@@ -1,24 +1,63 @@
 "use client"
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Loader2 } from 'lucide-react'
-import { MailServiceAPI } from '@/lib/api'
+import { Eye, EyeOff, Loader2 } from 'lucide-react'
+import { ApiError, MailServiceAPI } from '@/lib/api'
 import { getToken, setToken } from '@/lib/auth'
 import { APP_NAME } from '@/lib/brand'
-import { Brand } from '@/components/layout/Sidebar'
+import { BrandMark } from '@/components/layout/Sidebar'
 import { errorMessage } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Field, FormMessage } from '@/components/ui/Field'
 
+const ERROR_ID = 'login-error'
+
+// Fields marked aria-invalid after a wrong password get a red edge
+const invalidField = 'aria-[invalid=true]:border-destructive/60 aria-[invalid=true]:focus-visible:ring-destructive/15'
+
+// "about 3 minutes" / "about 40 seconds": said once in the alert, so screen
+// readers aren't read a ticking clock
+function roughWait(seconds: number) {
+    if (seconds >= 90) return `about ${Math.round(seconds / 60)} minutes`
+    if (seconds >= 60) return 'about a minute'
+    return `${seconds} seconds`
+}
+
+// 0:42, 3:05: the visible countdown on the button
+function clock(seconds: number) {
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+}
+
+// Seconds left until `until` (a Date.now() timestamp), ticking once a second
+function useCountdown(until: number | null) {
+    const [now, setNow] = useState(() => Date.now())
+    useEffect(() => {
+        if (!until) return
+        setNow(Date.now())
+        const timer = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(timer)
+    }, [until])
+    return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0
+}
+
 function LoginForm() {
     const [username, setUsername] = useState('')
     const [password, setPassword] = useState('')
+    const [showPassword, setShowPassword] = useState(false)
+    const [capsLock, setCapsLock] = useState(false)
     const [error, setError] = useState('')
+    const [badCredentials, setBadCredentials] = useState(false)
+    const [lockedUntil, setLockedUntil] = useState<number | null>(null)
     const [loading, setLoading] = useState(false)
+    const passwordRef = useRef<HTMLInputElement>(null)
     const router = useRouter()
     const sessionEnded = useSearchParams().get('session') === 'expired'
+
+    const waitLeft = useCountdown(lockedUntil)
+    const locked = waitLeft > 0
 
     // Already signed in: go straight to the inbox. An expired token is
     // cleared by the first API call that gets a 401, so this can't loop.
@@ -26,86 +65,158 @@ function LoginForm() {
         if (getToken()) router.replace('/')
     }, [router])
 
+    // The wait is over: clear the notice so the next try starts clean
+    useEffect(() => {
+        if (lockedUntil && waitLeft === 0) {
+            setLockedUntil(null)
+            setError('')
+        }
+    }, [lockedUntil, waitLeft])
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault()
+        if (loading || locked) return
         setError('')
+        setBadCredentials(false)
         setLoading(true)
 
         try {
-            const { token } = await MailServiceAPI.login(username, password)
+            const { token } = await MailServiceAPI.login(username.trim(), password)
             setToken(token)
             router.push('/')
         } catch (err) {
-            setError(errorMessage(err))
             setLoading(false)
+            if (err instanceof ApiError && err.status === 429) {
+                const wait = err.retryAfter ?? 60
+                setLockedUntil(Date.now() + wait * 1000)
+                setError(`Too many failed sign-in attempts. You can try again in ${roughWait(wait)}.`)
+            } else if (err instanceof ApiError && err.status === 401) {
+                setBadCredentials(true)
+                setError("That username and password don't match. Check them and try again.")
+                // Back to the password, selected, so it can be retyped at once
+                requestAnimationFrame(() => passwordRef.current?.select())
+            } else {
+                setError(errorMessage(err))
+            }
         }
     }
 
+    const checkCapsLock = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        setCapsLock(e.getModifierState?.('CapsLock') ?? false)
+    }
+
+    const describedBy = error ? ERROR_ID : undefined
+
     return (
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} className="space-y-5" aria-busy={loading}>
             {sessionEnded && !error && (
-                <p className="rounded-md bg-muted px-3 py-2 text-[13px] text-muted-foreground">
-                    Your session ended. Sign in again to continue.
-                </p>
+                <FormMessage tone="success">Your session ended. Sign in again to continue.</FormMessage>
             )}
-            {error && <FormMessage>{error}</FormMessage>}
+            {error && (
+                <div id={ERROR_ID}>
+                    <FormMessage>{error}</FormMessage>
+                </div>
+            )}
 
             <Field label="Username" htmlFor="username">
                 <Input
                     id="username"
+                    name="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     autoComplete="username"
                     autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     autoFocus
                     required
-                    className="h-9"
+                    aria-invalid={badCredentials || undefined}
+                    aria-describedby={describedBy}
+                    className={cn("h-10 px-3 text-sm", invalidField)}
                 />
             </Field>
 
-            <Field label="Password" htmlFor="password">
-                <Input
-                    id="password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="current-password"
-                    required
-                    className="h-9"
-                />
+            <Field
+                label="Password"
+                htmlFor="password"
+                hint={capsLock ? <span role="status">Caps Lock is on.</span> : undefined}
+            >
+                <div className="relative">
+                    <Input
+                        ref={passwordRef}
+                        id="password"
+                        name="password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        onKeyDown={checkCapsLock}
+                        onKeyUp={checkCapsLock}
+                        onBlur={() => setCapsLock(false)}
+                        autoComplete="current-password"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        required
+                        aria-invalid={badCredentials || undefined}
+                        aria-describedby={describedBy}
+                        className={cn("h-10 pl-3 pr-10 text-sm", invalidField)}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        aria-pressed={showPassword}
+                        aria-controls="password"
+                        className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                    >
+                        {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                </div>
             </Field>
 
-            <Button type="submit" size="lg" className="w-full" disabled={loading}>
-                {loading && <Loader2 className="animate-spin" />}
-                Sign in
+            <Button type="submit" size="lg" className="h-10 w-full" disabled={loading || locked}>
+                {loading ? (
+                    <>
+                        <Loader2 className="animate-spin" aria-hidden />
+                        Signing in…
+                    </>
+                ) : locked ? (
+                    // The live countdown is visual only; the alert above says how long once
+                    <span aria-hidden>Try again in {clock(waitLeft)}</span>
+                ) : (
+                    'Sign in'
+                )}
+                {locked && <span className="sr-only">Sign in is paused</span>}
             </Button>
         </form>
     )
 }
 
-// The mark in the corner, the form alone in the middle of the page
+// A calm, centred card on the sidebar canvas, the way the dashboard puts
+// content on a raised panel
 export default function LoginPage() {
     return (
-        <main className="flex min-h-dvh flex-col bg-sidebar">
-            <header className="flex h-14 shrink-0 items-center px-6">
-                <Brand />
-            </header>
+        <main className="flex min-h-dvh flex-col items-center justify-center bg-sidebar px-4 py-10 sm:px-6">
+            <div className="w-full max-w-[380px]">
+                <div className="rounded-xl border border-border bg-background px-6 py-8 shadow-sm dark:shadow-none sm:px-8 sm:py-10">
+                    <div className="flex flex-col items-center text-center">
+                        <BrandMark className="h-10 w-10 rounded-[10px] text-lg" />
+                        <h1 className="mt-5 text-xl font-semibold tracking-tight">Sign in to {APP_NAME}</h1>
+                        <p className="mt-1.5 text-[13px] text-muted-foreground">
+                            Mail for your domains, on your own server.
+                        </p>
+                    </div>
 
-            <div className="flex flex-1 items-center justify-center px-6 pb-24 pt-8">
-                <div className="w-full max-w-[340px]">
-                    <h1 className="text-xl font-semibold">Sign in to {APP_NAME}</h1>
-                    <p className="mt-1.5 text-[13px] text-muted-foreground">Mail for your domains, on your own server.</p>
-
-                    <div className="mt-7">
+                    <div className="mt-8">
                         <Suspense>
                             <LoginForm />
                         </Suspense>
                     </div>
-
-                    <p className="mt-6 text-[13px] text-muted-foreground">
-                        Need an account? Ask your administrator.
-                    </p>
                 </div>
+
+                <p className="mt-6 text-center text-[13px] text-muted-foreground">
+                    Need an account? Ask your administrator.
+                </p>
             </div>
         </main>
     )

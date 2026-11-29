@@ -195,7 +195,8 @@ export type CloudflareConnectInput =
   | { token_id: string; inbound_url: string };
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  // retryAfter is the server's Retry-After in seconds, when it sent one (429)
+  constructor(readonly status: number, message: string, readonly retryAfter?: number) {
     super(message);
     this.name = "ApiError";
   }
@@ -229,7 +230,12 @@ async function send(path: string, { json, headers, ...init }: RequestOptions = {
   if (!response.ok) {
     // The backend answers errors with a plain-text message meant for people
     const message = (await response.text().catch(() => "")).trim();
-    throw new ApiError(response.status, message || response.statusText || "Request failed");
+    const retryAfter = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
+    throw new ApiError(
+      response.status,
+      message || response.statusText || "Request failed",
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined
+    );
   }
 
   return response;
