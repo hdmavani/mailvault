@@ -33,7 +33,14 @@ func fakeCloudflareAPI(t *testing.T) (secrets map[string]string, tokens *[]strin
 		var result any = map[string]any{}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/zones":
-			result = []map[string]any{{"id": "z1", "name": r.URL.Query().Get("name"), "status": "active", "account": map[string]string{"id": "a1"}}}
+			if name := r.URL.Query().Get("name"); name != "" {
+				result = []map[string]any{{"id": "z1", "name": name, "status": "active", "account": map[string]string{"id": "a1"}}}
+			} else {
+				result = []map[string]any{
+					{"id": "z1", "name": "example.com", "status": "active", "account": map[string]string{"id": "a1", "name": "Main"}},
+					{"id": "z2", "name": "fresh.test", "status": "active", "account": map[string]string{"id": "a1", "name": "Main"}},
+				}
+			}
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/accounts/a1/workers/scripts/"):
 			r.ParseMultipartForm(1 << 20)
 			var meta struct {
@@ -183,4 +190,74 @@ func TestSavedCloudflareTokens(t *testing.T) {
 	// Deleting forgets it
 	e.expect(e.do(http.MethodDelete, "/api/cloudflare/tokens/"+saved.ID, admin, nil), http.StatusNoContent, nil)
 	e.expect(e.do(http.MethodPost, "/api/domains/"+d.ID+"/cloudflare", admin, map[string]string{"token_id": saved.ID, "inbound_url": inbound}), http.StatusNotFound, nil)
+}
+
+func TestAddDomainFromCloudflare(t *testing.T) {
+	e := newTestEnv(t)
+	admin, _ := e.account("admin", user.RoleAdmin)
+	alice, _ := e.account("alice", user.RoleUser)
+	e.addDomain(admin, "example.com")
+	secrets, _ := fakeCloudflareAPI(t)
+	inbound := "https://mail.example.com/api/inbound/email"
+
+	var saved cftoken.Token
+	e.expect(e.do(http.MethodPost, "/api/cloudflare/tokens", admin, map[string]string{"label": "Main", "api_token": "cf-main-0001"}), http.StatusCreated, &saved)
+	base := "/api/cloudflare/tokens/" + saved.ID
+
+	// Admins only
+	e.expect(e.do(http.MethodGet, base+"/zones", alice, nil), http.StatusForbidden, nil)
+
+	// The account's domains, marked when already added here
+	var zones []struct {
+		Name        string `json:"name"`
+		AccountName string `json:"account_name"`
+		Added       bool   `json:"added"`
+	}
+	e.expect(e.do(http.MethodGet, base+"/zones", admin, nil), http.StatusOK, &zones)
+	if len(zones) != 2 || zones[0].Name != "example.com" || !zones[0].Added || zones[1].Added || zones[1].AccountName != "Main" {
+		t.Fatalf("zones = %+v", zones)
+	}
+
+	// What's set up there today, read only
+	var setup struct {
+		Zone      string
+		Suggested string
+		Workers   []struct{ Name string }
+	}
+	e.expect(e.do(http.MethodGet, base+"/zones/fresh.test/email", admin, nil), http.StatusOK, &setup)
+	if setup.Zone != "fresh.test" || setup.Suggested != "mailservice-inbound-fresh-test" {
+		t.Fatalf("setup = %+v", setup)
+	}
+
+	// Add it and connect it in one go, to a Worker the admin picked
+	var res addCloudflareDomainResponse
+	e.expect(e.do(http.MethodPost, "/api/domains/cloudflare", admin, map[string]string{
+		"token_id": saved.ID, "name": "fresh.test", "worker": "existing-mail", "inbound_url": inbound,
+	}), http.StatusCreated, &res)
+	if !res.Connect.OK || res.Connect.Worker != "existing-mail" {
+		t.Fatalf("connect = %+v", res.Connect)
+	}
+	// The Worker got the new domain's secret
+	var domains []struct {
+		Name       string `json:"name"`
+		HMACSecret string `json:"hmac_secret"`
+	}
+	e.expect(e.do(http.MethodGet, "/api/domains", admin, nil), http.StatusOK, &domains)
+	found := false
+	for _, d := range domains {
+		if d.Name == "fresh.test" {
+			found = true
+			if d.HMACSecret == "" || secrets["HMAC_KEY"] != d.HMACSecret {
+				t.Errorf("worker secret doesn't match the new domain's")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("domain not added")
+	}
+
+	// Adding it again is refused; so is a bad inbound URL or unknown token
+	e.expect(e.do(http.MethodPost, "/api/domains/cloudflare", admin, map[string]string{"token_id": saved.ID, "name": "fresh.test", "inbound_url": inbound}), http.StatusConflict, nil)
+	e.expect(e.do(http.MethodPost, "/api/domains/cloudflare", admin, map[string]string{"token_id": saved.ID, "name": "new.test", "inbound_url": "http://x/api/inbound/email"}), http.StatusBadRequest, nil)
+	e.expect(e.do(http.MethodPost, "/api/domains/cloudflare", admin, map[string]string{"token_id": "nope", "name": "new.test", "inbound_url": inbound}), http.StatusNotFound, nil)
 }

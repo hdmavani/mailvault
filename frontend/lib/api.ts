@@ -190,6 +190,37 @@ export interface SavedCloudflareTokens {
   tokens: SavedCloudflareToken[];
 }
 
+// A domain (zone) a saved Cloudflare token can see
+export interface CloudflareZone {
+  id: string;
+  name: string;
+  account_id: string;
+  account_name?: string;
+  status: string; // "active" once its nameservers point at Cloudflare
+  added: boolean; // already added to MailService
+}
+
+// An Email Worker a domain could use
+export interface CloudflareWorker {
+  name: string;
+  mailservice: boolean; // has HMAC_KEY and INBOUND_API: reusing it only updates them
+  routes: string[]; // "catch-all" and addresses that send mail to it now
+  exists: boolean; // false: the name a new Worker would get
+}
+
+// How a domain's mail is set up in Cloudflare today
+export interface CloudflareEmailSetup {
+  zone: string;
+  zone_status: string;
+  routing_enabled: boolean;
+  routing_status?: string;
+  catch_all: string; // what the catch-all does now; "" when off
+  rules: number;
+  rules_worker: number;
+  workers: CloudflareWorker[];
+  suggested: string;
+}
+
 export type CloudflareConnectInput =
   | { api_token: string; inbound_url: string; save?: boolean; label?: string }
   | { token_id: string; inbound_url: string };
@@ -357,6 +388,12 @@ export const MailServiceAPI = {
   saveCloudflareToken: (input: { label: string; api_token: string }) =>
     json<SavedCloudflareToken>("/api/cloudflare/tokens", { method: "POST", json: input }),
   deleteCloudflareToken: (id: string) => done(`/api/cloudflare/tokens/${id}`, { method: "DELETE" }),
+  listCloudflareZones: (tokenId: string) => json<CloudflareZone[]>(`/api/cloudflare/tokens/${tokenId}/zones`),
+  inspectCloudflareZone: (tokenId: string, zone: string) =>
+    json<CloudflareEmailSetup>(`/api/cloudflare/tokens/${tokenId}/zones/${encodeURIComponent(zone)}/email`),
+  // Adds a domain picked from Cloudflare and connects it to the chosen Worker
+  addCloudflareDomain: (input: { token_id: string; name: string; worker: string; inbound_url: string }) =>
+    json<{ domain: Domain; connect: CloudflareConnectResult }>("/api/domains/cloudflare", { method: "POST", json: input }),
 };
 
 // Operator-only endpoints; the backend answers 403 for everyone else

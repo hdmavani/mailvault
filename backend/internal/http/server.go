@@ -205,6 +205,9 @@ func (s *Server) Routes() http.Handler {
 				r.Post("/api/domains/{id}/cloudflare", s.handleConnectCloudflare)
 				r.Get("/api/domains/{id}/cloudflare/token", s.handleMatchCloudflareToken)
 				r.Get("/api/cloudflare/tokens", s.handleListCloudflareTokens)
+				r.Get("/api/cloudflare/tokens/{id}/zones", s.handleListCloudflareZones)
+				r.Get("/api/cloudflare/tokens/{id}/zones/{zone}/email", s.handleInspectCloudflareZone)
+				r.Post("/api/domains/cloudflare", s.handleAddCloudflareDomain)
 				r.Post("/api/cloudflare/tokens", s.handleSaveCloudflareToken)
 				r.Delete("/api/cloudflare/tokens/{id}", s.handleDeleteCloudflareToken)
 

@@ -18,6 +18,7 @@ import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { useConfirm } from "@/components/ui/Confirm";
 import { useToast } from "@/components/ui/Toast";
 import { CloudflareTokens } from "@/components/domains/CloudflareTokens";
+import { AddDomainDialog } from "@/components/domains/AddDomainDialog";
 
 // Outbound mail goes through an SMTP relay (e.g. smtp.resend.com, Brevo, SES)
 const providers = [
@@ -189,94 +190,6 @@ export default function DomainsSettingsPage() {
                 }}
             />
         </div>
-    );
-}
-
-function AddDomainDialog({ open, onClose, onAdded }: {
-    open: boolean;
-    onClose: () => void;
-    onAdded: (domain: Domain) => void;
-}) {
-    const [name, setName] = useState("");
-    const [secret, setSecret] = useState("");
-    const [showSecret, setShowSecret] = useState(false);
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-
-    const close = () => {
-        setName("");
-        setSecret("");
-        setShowSecret(false);
-        setError(null);
-        onClose();
-    };
-
-    async function handleSubmit(e: React.FormEvent) {
-        e.preventDefault();
-        setSaving(true);
-        setError(null);
-        try {
-            const domain = await MailServiceAPI.createDomain({ name: name.trim(), hmac_secret: secret || undefined });
-            setName("");
-            setSecret("");
-            onAdded(domain);
-        } catch (err) {
-            setError(errorMessage(err));
-        } finally {
-            setSaving(false);
-        }
-    }
-
-    return (
-        <Dialog
-            open={open}
-            onClose={close}
-            title="Add a domain"
-            description="You'll get a signing secret to connect the domain through Cloudflare Email Routing."
-            footer={
-                <>
-                    <Button variant="ghost" onClick={close}>Cancel</Button>
-                    <Button type="submit" form="add-domain" disabled={saving || !name.trim()}>
-                        {saving && <Loader2 className="animate-spin" />}
-                        Add domain
-                    </Button>
-                </>
-            }
-        >
-            <form id="add-domain" onSubmit={handleSubmit} className="space-y-4">
-                <Field label="Domain" htmlFor="domain-name">
-                    <Input
-                        id="domain-name"
-                        placeholder="example.com"
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        autoFocus
-                        autoComplete="off"
-                    />
-                </Field>
-                {showSecret ? (
-                    <Field label="Signing secret" htmlFor="domain-secret" hint="Only needed if a worker is already deployed with its own secret.">
-                        <div className="flex gap-2">
-                            <Input
-                                id="domain-secret"
-                                value={secret}
-                                onChange={(e) => setSecret(e.target.value)}
-                                placeholder="Leave empty to generate one"
-                                className="font-mono text-xs"
-                            />
-                            <Button variant="outline" size="icon" onClick={() => setSecret(generateSecret())} title="Generate" aria-label="Generate secret">
-                                <RefreshCw />
-                            </Button>
-                        </div>
-                    </Field>
-                ) : (
-                    <button type="button" onClick={() => setShowSecret(true)} className="text-[13px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
-                        Use an existing signing secret
-                    </button>
-                )}
-                {error && <FormMessage>{error}</FormMessage>}
-            </form>
-        </Dialog>
     );
 }
 

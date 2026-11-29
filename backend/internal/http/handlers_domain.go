@@ -122,53 +122,17 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	existing, err := s.domainRepo.GetByName(ctx, name)
-	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to check domain", "error", err)
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+	if input.HMACSecret != "" && len(input.HMACSecret) < security.MinSecretLength {
+		http.Error(w, fmt.Sprintf("HMAC secret must be at least %d characters", security.MinSecretLength), http.StatusBadRequest)
 		return
 	}
-	if existing != nil {
-		http.Error(w, domain.ErrExists.Error(), http.StatusConflict)
-		return
-	}
-
-	var secret string
-
-	if input.HMACSecret != "" {
-		if len(input.HMACSecret) < security.MinSecretLength {
-			http.Error(w, fmt.Sprintf("HMAC secret must be at least %d characters", security.MinSecretLength), http.StatusBadRequest)
-			return
-		}
-		secret = input.HMACSecret
-	} else {
-		// Generate a random HMAC secret
-		secret, err = security.GenerateRandomString(32)
-		if err != nil {
-			s.logger.ErrorContext(ctx, "failed to generate hmac secret", "error", err)
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
-		}
-	}
-
 	d := &domain.Domain{
 		Name:             name,
-		HMACSecret:       secret,
+		HMACSecret:       input.HMACSecret,
 		OutboundProvider: input.OutboundProvider,
 		OutboundConfig:   input.OutboundConfig,
 	}
-
-	if d.OutboundConfig == nil {
-		d.OutboundConfig = []byte("{}")
-	}
-
-	if err := s.domainRepo.Create(ctx, d); err != nil {
-		if errors.Is(err, domain.ErrExists) {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		s.logger.ErrorContext(ctx, "failed to create domain", "error", err)
-		http.Error(w, "Failed to create domain", http.StatusInternalServerError)
+	if !s.addDomain(w, r, d) {
 		return
 	}
 
@@ -251,4 +215,41 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.AuditAdmin(r.Context(), "domain.update", actor.ID, d.ID)
 	respondJSON(w, http.StatusOK, viewDomain(*d, true))
+}
+
+// addDomain stores a new domain, generating its signing secret when it has
+// none. It answers for failures (409 when the name exists) and reports
+// whether the domain was created.
+func (s *Server) addDomain(w http.ResponseWriter, r *http.Request, d *domain.Domain) bool {
+	ctx := r.Context()
+	existing, err := s.domainRepo.GetByName(ctx, d.Name)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "failed to check domain", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return false
+	}
+	if existing != nil {
+		http.Error(w, domain.ErrExists.Error(), http.StatusConflict)
+		return false
+	}
+	if d.HMACSecret == "" {
+		if d.HMACSecret, err = security.GenerateRandomString(32); err != nil {
+			s.logger.ErrorContext(ctx, "failed to generate hmac secret", "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return false
+		}
+	}
+	if d.OutboundConfig == nil {
+		d.OutboundConfig = []byte("{}")
+	}
+	if err := s.domainRepo.Create(ctx, d); err != nil {
+		if errors.Is(err, domain.ErrExists) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return false
+		}
+		s.logger.ErrorContext(ctx, "failed to create domain", "error", err)
+		http.Error(w, "Failed to create domain", http.StatusInternalServerError)
+		return false
+	}
+	return true
 }

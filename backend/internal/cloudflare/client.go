@@ -150,10 +150,11 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 
 // Zone is a domain on Cloudflare and the account that holds it
 type Zone struct {
-	ID        string
-	Name      string
-	AccountID string
-	Status    string // "active" once the nameservers point at Cloudflare
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	AccountID   string `json:"account_id"`
+	AccountName string `json:"account_name,omitempty"`
+	Status      string `json:"status"` // "active" once the nameservers point at Cloudflare
 }
 
 // FindZone looks up the zone named exactly name. It returns nil when the
@@ -347,4 +348,68 @@ func (c *Client) UpdateRule(ctx context.Context, zoneID string, r Rule) error {
 func (c *Client) CheckToken(ctx context.Context) error {
 	var zones []json.RawMessage
 	return c.doJSON(ctx, http.MethodGet, "/zones?per_page=1", nil, &zones)
+}
+
+// zonesPerPage is the page size for listing zones
+const zonesPerPage = 50
+
+// ListZones returns every zone the token can see, across its accounts
+func (c *Client) ListZones(ctx context.Context) ([]Zone, error) {
+	var out []Zone
+	for page := 1; page <= 20; page++ {
+		var zones []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Status  string `json:"status"`
+			Account struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"account"`
+		}
+		path := fmt.Sprintf("/zones?page=%d&per_page=%d", page, zonesPerPage)
+		if err := c.doJSON(ctx, http.MethodGet, path, nil, &zones); err != nil {
+			return nil, err
+		}
+		for _, z := range zones {
+			out = append(out, Zone{ID: z.ID, Name: z.Name, AccountID: z.Account.ID, AccountName: z.Account.Name, Status: z.Status})
+		}
+		if len(zones) < zonesPerPage {
+			break
+		}
+	}
+	return out, nil
+}
+
+// WorkerNames lists the account's Worker scripts
+func (c *Client) WorkerNames(ctx context.Context, accountID string) ([]string, error) {
+	var scripts []struct {
+		ID string `json:"id"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/accounts/"+url.PathEscape(accountID)+"/workers/scripts", nil, &scripts); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(scripts))
+	for _, s := range scripts {
+		names = append(names, s.ID)
+	}
+	return names, nil
+}
+
+// WorkerBindingNames returns the names of a Worker's bindings (variables and
+// secrets). Cloudflare never returns secret values, only their names.
+func (c *Client) WorkerBindingNames(ctx context.Context, accountID, name string) ([]string, error) {
+	var settings struct {
+		Bindings []struct {
+			Name string `json:"name"`
+		} `json:"bindings"`
+	}
+	path := "/accounts/" + url.PathEscape(accountID) + "/workers/scripts/" + url.PathEscape(name) + "/settings"
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &settings); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(settings.Bindings))
+	for _, b := range settings.Bindings {
+		names = append(names, b.Name)
+	}
+	return names, nil
 }

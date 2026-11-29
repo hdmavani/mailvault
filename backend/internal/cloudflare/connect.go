@@ -63,6 +63,9 @@ type Setup struct {
 	Domain     string // the zone's name, e.g. example.com
 	HMACSecret string // the domain's signing secret, becomes HMAC_KEY
 	InboundURL string // https://<host>/api/inbound/email, becomes INBOUND_API
+	// Worker to deploy to, e.g. an existing Email Worker the operator chose to
+	// reuse; its code and secrets are replaced. Empty means WorkerName(Domain).
+	Worker string
 }
 
 // Connect sets up Cloudflare for one domain: find its zone, upload the
@@ -83,8 +86,14 @@ func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 	// 1. The zone, and the account that holds it
 	const zoneTitle = "Find the domain on Cloudflare"
 	worker, err := WorkerName(s.Domain)
-	if err != nil {
+	if err != nil && s.Worker == "" {
 		return fail("zone", zoneTitle, err, "")
+	}
+	if s.Worker != "" {
+		if !validWorkerName(s.Worker) {
+			return fail("zone", zoneTitle, fmt.Errorf("%q isn't a valid Worker name", s.Worker), "")
+		}
+		worker = s.Worker
 	}
 	zone, err := c.FindZone(ctx, s.Domain)
 	if err != nil {

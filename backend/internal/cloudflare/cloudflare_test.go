@@ -23,9 +23,12 @@ type fakeCloudflare struct {
 	catchAll       map[string]any
 	rules          []map[string]any
 	denyWorkers    bool
+	// Worker scripts in the account and their binding names
+	scripts map[string][]string
 
 	calls        []string
 	workerMeta   map[string]any
+	uploadedTo   string
 	workerScript string
 	catchAllPut  map[string]any
 }
@@ -45,13 +48,33 @@ func (f *fakeCloudflare) handler() http.Handler {
 		case r.Method == http.MethodGet && path == "/zones":
 			var out []map[string]any
 			for _, z := range f.zones {
-				if z["name"] == r.URL.Query().Get("name") {
+				if name := r.URL.Query().Get("name"); name == "" || z["name"] == name {
 					out = append(out, z)
 				}
 			}
 			writeEnvelope(w, http.StatusOK, out, 0, "")
 
-		case r.Method == http.MethodPut && path == "/accounts/acc1/workers/scripts/mailservice-inbound-example-com":
+		case r.Method == http.MethodGet && path == "/accounts/acc1/workers/scripts":
+			var out []map[string]any
+			for name := range f.scripts {
+				out = append(out, map[string]any{"id": name})
+			}
+			writeEnvelope(w, http.StatusOK, out, 0, "")
+
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/accounts/acc1/workers/scripts/") && strings.HasSuffix(path, "/settings"):
+			name := strings.TrimSuffix(strings.TrimPrefix(path, "/accounts/acc1/workers/scripts/"), "/settings")
+			names, ok := f.scripts[name]
+			if !ok {
+				writeEnvelope(w, http.StatusNotFound, nil, 10007, "This Worker does not exist")
+				return
+			}
+			var bindings []map[string]any
+			for _, n := range names {
+				bindings = append(bindings, map[string]any{"name": n, "type": "secret_text"})
+			}
+			writeEnvelope(w, http.StatusOK, map[string]any{"bindings": bindings}, 0, "")
+
+		case r.Method == http.MethodPut && strings.HasPrefix(path, "/accounts/acc1/workers/scripts/"):
 			if f.denyWorkers {
 				writeEnvelope(w, http.StatusForbidden, nil, 10000, "Authentication error")
 				return
@@ -71,7 +94,13 @@ func (f *fakeCloudflare) handler() http.Handler {
 			}
 			b, _ := io.ReadAll(file)
 			f.workerScript = string(b)
-			writeEnvelope(w, http.StatusOK, map[string]any{"id": "mailservice-inbound-example-com"}, 0, "")
+			name := strings.TrimPrefix(path, "/accounts/acc1/workers/scripts/")
+			if f.scripts == nil {
+				f.scripts = map[string][]string{}
+			}
+			f.scripts[name] = []string{"HMAC_KEY", "INBOUND_API"}
+			f.uploadedTo = name
+			writeEnvelope(w, http.StatusOK, map[string]any{"id": name}, 0, "")
 
 		case r.Method == http.MethodGet && path == "/zones/zone1/email/routing":
 			writeEnvelope(w, http.StatusOK, map[string]any{"enabled": f.routingEnabled, "status": "ready"}, 0, "")
@@ -307,5 +336,67 @@ func TestEmbeddedWorkerMatchesRepository(t *testing.T) {
 	}
 	if string(want) != WorkerScript {
 		t.Fatal("backend/internal/cloudflare/worker.js differs from worker/index.js; copy it over")
+	}
+}
+
+func TestInspectReadsRoutingAndWorkers(t *testing.T) {
+	f, c := newFake(t)
+	// An earlier MailService Worker under another name handles ops@, and an
+	// unrelated Worker exists too
+	f.scripts = map[string][]string{"old-mail": {"HMAC_KEY", "INBOUND_API"}, "unrelated": {"API_KEY"}}
+	f.rules = append(f.rules, rule("r5", "help@example.com", true, map[string]any{"type": "worker", "value": []string{"old-mail"}}))
+	f.calls = nil
+
+	setup, err := Inspect(context.Background(), c, "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(setup.CatchAll, "me@elsewhere.test") || setup.Rules != 4 || setup.RulesWorker != 2 {
+		t.Errorf("setup = %+v", setup)
+	}
+	byName := map[string]WorkerInfo{}
+	for _, w := range setup.Workers {
+		byName[w.Name] = w
+	}
+	if w := byName["old-mail"]; !w.MailService || !w.Exists || len(w.Routes) != 1 || w.Routes[0] != "help@example.com" {
+		t.Errorf("old-mail = %+v", w)
+	}
+	if w, ok := byName["mailservice-inbound-example-com"]; !ok || w.Exists {
+		t.Errorf("default worker = %+v (present %v)", w, ok)
+	}
+	if _, ok := byName["unrelated"]; ok {
+		t.Error("lists a Worker the domain doesn't route to")
+	}
+	if setup.Suggested != "old-mail" {
+		t.Errorf("suggested %q, want the MailService Worker already in use", setup.Suggested)
+	}
+	// Read-only
+	for _, call := range f.calls {
+		if !strings.HasPrefix(call, "GET ") {
+			t.Errorf("Inspect changed something: %s", call)
+		}
+	}
+}
+
+func TestConnectReusesChosenWorker(t *testing.T) {
+	f, c := newFake(t)
+	f.scripts = map[string][]string{"old-mail": {"HMAC_KEY", "INBOUND_API"}}
+	s := setup
+	s.Worker = "old-mail"
+	steps, ok := Connect(context.Background(), c, s)
+	if !ok {
+		t.Fatalf("steps = %+v", steps)
+	}
+	if f.uploadedTo != "old-mail" {
+		t.Fatalf("uploaded to %q", f.uploadedTo)
+	}
+	actions, _ := json.Marshal(f.catchAllPut["actions"])
+	if string(actions) != `[{"type":"worker","value":["old-mail"]}]` {
+		t.Errorf("catch-all = %s", actions)
+	}
+
+	s.Worker = "Bad Name!"
+	if _, ok := Connect(context.Background(), c, s); ok {
+		t.Error("accepted an invalid Worker name")
 	}
 }
