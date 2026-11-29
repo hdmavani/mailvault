@@ -4,7 +4,6 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { Eye, EyeOff, Loader2 } from 'lucide-react'
 import { ApiError, MailServiceAPI } from '@/lib/api'
-import { getToken, setToken } from '@/lib/auth'
 import { APP_NAME } from '@/lib/brand'
 import { BrandMark } from '@/components/layout/Sidebar'
 import { errorMessage } from '@/lib/format'
@@ -59,10 +58,16 @@ function LoginForm() {
     const waitLeft = useCountdown(lockedUntil)
     const locked = waitLeft > 0
 
-    // Already signed in: go straight to the inbox. An expired token is
-    // cleared by the first API call that gets a 401, so this can't loop.
+    // Already signed in (the session cookie is valid): go straight to the
+    // inbox. Without one this quietly fails and the form stays.
     useEffect(() => {
-        if (getToken()) router.replace('/')
+        let live = true
+        MailServiceAPI.me()
+            .then(() => live && router.replace('/'))
+            .catch(() => {})
+        return () => {
+            live = false
+        }
     }, [router])
 
     // The wait is over: clear the notice so the next try starts clean
@@ -81,8 +86,8 @@ function LoginForm() {
         setLoading(true)
 
         try {
-            const { token } = await MailServiceAPI.login(username.trim(), password)
-            setToken(token)
+            // maild sets the HttpOnly session cookie
+            await MailServiceAPI.login(username.trim(), password)
             router.push('/')
         } catch (err) {
             setLoading(false)

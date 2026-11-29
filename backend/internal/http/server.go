@@ -93,6 +93,7 @@ func (s *Server) Routes() http.Handler {
 	// Global middleware. Addresses are resolved first, from trusted proxies
 	// only, so everything after sees the same client address.
 	router.Use(s.cfIPChecker.ResolveAddresses)
+	router.Use(securityHeaders)
 	router.Use(s.requestLogger)
 	router.Use(s.panicRecovery)
 
@@ -114,6 +115,7 @@ func (s *Server) Routes() http.Handler {
 	// Auth API
 	authHandler := auth.NewHandler(s.authService, s.logger)
 	router.Post("/api/login", authHandler.HandleLogin)
+	router.Post("/api/logout", authHandler.HandleLogout)
 
 	// Inbound email API (Cloudflare IP validation required)
 	router.Group(func(r chi.Router) {

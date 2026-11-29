@@ -123,6 +123,8 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	// counting failures from elsewhere
 	h.byPair.Reset(pairKey)
 
+	// The dashboard uses the HttpOnly cookie; API clients use the token
+	SetSessionCookie(w, r, token)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(LoginResponse{Token: token, User: u})
 }

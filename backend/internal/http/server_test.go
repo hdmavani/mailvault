@@ -44,6 +44,7 @@ type testEnv struct {
 	t        *testing.T
 	handler  http.Handler
 	users    *user.Repository
+	domains  *domain.Repository
 	mailRoot string
 }
 
@@ -74,14 +75,17 @@ func newTestEnv(t *testing.T) *testEnv {
 	})
 
 	users := user.NewRepository(database)
+	// Secrets are encrypted at rest in tests, as on an installed server
+	domains := domain.NewRepository(database)
+	domains.SetSealer(testSealer(t))
 	tokens := apitoken.NewRepository(database)
 	srv := New(cfg, logger.New("ERROR"),
-		email.NewRepository(database.DB), users, domain.NewRepository(database),
+		email.NewRepository(database.DB), users, domains,
 		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database),
 		tokens, cftoken.NewStore(database, testSealer(t)), auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 
-	return &testEnv{t: t, handler: srv.Routes(), users: users, mailRoot: cfg.Storage.Root}
+	return &testEnv{t: t, handler: srv.Routes(), users: users, domains: domains, mailRoot: cfg.Storage.Root}
 }
 
 func (e *testEnv) do(method, path, token string, body any) *httptest.ResponseRecorder {

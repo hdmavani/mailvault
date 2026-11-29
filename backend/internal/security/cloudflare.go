@@ -78,6 +78,7 @@ type addressKey int
 const (
 	hopKey addressKey = iota
 	clientKey
+	httpsKey
 )
 
 // remoteHost is the address of whoever opened the connection
@@ -131,8 +132,22 @@ func (c *CloudflareIPChecker) ResolveAddresses(next http.Handler) http.Handler {
 		hop, client := c.resolve(r)
 		ctx := context.WithValue(r.Context(), hopKey, hop)
 		ctx = context.WithValue(ctx, clientKey, client)
+		// The browser's connection was HTTPS: maild's own TLS, or a trusted
+		// proxy (nginx) that terminated it and says so. Others can't claim it.
+		https := r.TLS != nil ||
+			(contains(c.proxies, remoteHost(r)) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
+		ctx = context.WithValue(ctx, httpsKey, https)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// IsHTTPS reports whether the browser reached this server over HTTPS. Without
+// ResolveAddresses it trusts only maild's own TLS.
+func IsHTTPS(r *http.Request) bool {
+	if v, ok := r.Context().Value(httpsKey).(bool); ok {
+		return v
+	}
+	return r.TLS != nil
 }
 
 // HopIP returns the address that connected to this server's own proxies

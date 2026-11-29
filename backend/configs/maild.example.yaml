@@ -74,11 +74,13 @@ auth:
 # web:
 #   root: "/opt/mailservice/web-export"
 
-# Cloudflare. token_key encrypts the Cloudflare API tokens admins save for
-# setting up domains (AES-256-GCM; 64 hex characters: openssl rand -hex 32).
-# Without it, a token is used once and never saved. Changing it makes saved
-# tokens unreadable (delete and add them again). install.sh sets it for you.
-# Env: MAIL_CLOUDFLARE_TOKEN_KEY.
+# Cloudflare. token_key encrypts the credentials maild stores: saved
+# Cloudflare API tokens, each domain's signing secret and SMTP passwords
+# (AES-256-GCM; 64 hex characters: openssl rand -hex 32). Strongly
+# recommended: without it those are stored in mail.db as they are, and
+# Cloudflare tokens can't be saved. Keep it out of backups of mail.db, and
+# don't lose or change it: encrypted values can't be read without it.
+# install.sh sets it for you. Env: MAIL_CLOUDFLARE_TOKEN_KEY.
 # cloudflare:
 #   token_key: ""
 

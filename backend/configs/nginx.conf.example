@@ -13,10 +13,12 @@ server {
     ssl_certificate /etc/letsencrypt/live/mail.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/mail.example.com/privkey.pem;
 
-    # Security headers
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header X-XSS-Protection "1; mode=block" always;
+    # Only modern TLS
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # maild sets the security headers itself (content policy, frame and
+    # referrer policy, HSTS over HTTPS), so none are added here: two copies
+    # with different values would conflict
 
     # maild serves the API and the dashboard on one port
     location / {

@@ -38,12 +38,23 @@ const (
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scheme, credential, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		fromCookie := false
 		if !ok || scheme != "Bearer" || credential == "" {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
+			// The dashboard's session cookie, which only carries login
+			// sessions, never agent tokens
+			c, err := r.Cookie(SessionCookie)
+			if err != nil || c.Value == "" || apitoken.LooksLike(c.Value) {
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			credential, fromCookie = c.Value, true
+			if !safeMethod(r.Method) && r.Header.Get(SessionHeader) == "" {
+				http.Error(w, "Missing "+SessionHeader+" header", http.StatusForbidden)
+				return
+			}
 		}
 
-		if apitoken.LooksLike(credential) {
+		if !fromCookie && apitoken.LooksLike(credential) {
 			s.authenticateToken(w, r, next, credential)
 			return
 		}

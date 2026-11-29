@@ -140,7 +140,7 @@ ensure_token_key() {
     return 0
   fi
   key=$(openssl rand -hex 32)
-  printf '\n# Encrypts the Cloudflare API tokens admins save (added by install.sh).\n# Changing it makes saved tokens unreadable.\ncloudflare:\n  token_key: "%s"\n' "$key" >>"$CONFIG"
+  printf '\n# Encrypts stored credentials: saved Cloudflare tokens, domain signing secrets\n# and SMTP passwords (added by install.sh). Don'"'"'t change or lose it.\ncloudflare:\n  token_key: "%s"\n' "$key" >>"$CONFIG"
   unset key
   say "Added cloudflare.token_key to $CONFIG"
 }

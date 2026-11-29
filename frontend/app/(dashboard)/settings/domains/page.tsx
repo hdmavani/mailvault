@@ -264,8 +264,19 @@ function SendingDialog({ domain, onClose, onSaved }: {
                         <Field label="Username" htmlFor="smtp-user">
                             <Input id="smtp-user" value={form.smtp_user || ""} onChange={(e) => set({ smtp_user: e.target.value })} autoComplete="off" />
                         </Field>
-                        <Field label="Password" htmlFor="smtp-pass">
-                            <Input id="smtp-pass" type="password" value={form.smtp_pass || ""} onChange={(e) => set({ smtp_pass: e.target.value })} autoComplete="new-password" />
+                        <Field
+                            label="Password"
+                            htmlFor="smtp-pass"
+                            hint={form.smtp_pass_set ? "A password is saved. Leave this empty to keep it." : undefined}
+                        >
+                            <Input
+                                id="smtp-pass"
+                                type="password"
+                                value={form.smtp_pass || ""}
+                                onChange={(e) => set({ smtp_pass: e.target.value })}
+                                placeholder={form.smtp_pass_set ? "••••••••  (saved)" : ""}
+                                autoComplete="new-password"
+                            />
                         </Field>
                     </div>
                 )}

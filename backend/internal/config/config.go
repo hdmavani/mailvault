@@ -22,11 +22,13 @@ type Config struct {
 	Cloudflare CloudflareConfig `yaml:"cloudflare"`
 }
 
-// CloudflareConfig defines how Cloudflare API tokens are kept
+// CloudflareConfig defines how stored credentials are kept
 type CloudflareConfig struct {
-	// TokenKey encrypts the Cloudflare API tokens admins save (64 hex
-	// characters, openssl rand -hex 32). Without it, tokens can only be used
-	// once and are never saved. Changing it makes saved tokens unreadable.
+	// TokenKey encrypts the credentials maild stores: saved Cloudflare API
+	// tokens, domain signing secrets and SMTP passwords (64 hex characters,
+	// openssl rand -hex 32). Without it, tokens can only be used once and
+	// domain secrets are stored unencrypted. Changing or losing it makes
+	// encrypted values unreadable.
 	TokenKey string `yaml:"token_key"`
 }
 

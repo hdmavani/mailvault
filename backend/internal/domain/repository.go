@@ -17,7 +17,8 @@ var ErrExists = errors.New("domain is already registered")
 
 // Repository handles database operations for domains
 type Repository struct {
-	db *db.DB
+	db     *db.DB
+	sealer Sealer // encrypts secrets at rest when set (SetSealer)
 }
 
 // NewRepository creates a new domain repository
@@ -31,7 +32,7 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanDomain(row rowScanner) (*Domain, error) {
+func (r *Repository) scanDomain(row rowScanner) (*Domain, error) {
 	var d Domain
 	var outboundConfigJSON []byte
 	if err := row.Scan(
@@ -40,8 +41,30 @@ func scanDomain(row rowScanner) (*Domain, error) {
 	); err != nil {
 		return nil, err
 	}
-	d.OutboundConfig = outboundConfigJSON
+	var err error
+	if d.HMACSecret, err = r.decode(d.ID, "hmac_secret", d.HMACSecret); err != nil {
+		return nil, err
+	}
+	config, err := r.decode(d.ID, "outbound_config", string(outboundConfigJSON))
+	if err != nil {
+		return nil, err
+	}
+	d.OutboundConfig = []byte(config)
 	return &d, nil
+}
+
+// sealed returns d's secret and relay config as they are stored
+func (r *Repository) sealed(d *Domain) (secret string, config []byte, err error) {
+	if secret, err = r.encode(d.ID, "hmac_secret", d.HMACSecret); err != nil {
+		return "", nil, err
+	}
+	c := string(d.OutboundConfig)
+	if c != "" && c != "{}" {
+		if c, err = r.encode(d.ID, "outbound_config", c); err != nil {
+			return "", nil, err
+		}
+	}
+	return secret, []byte(c), nil
 }
 
 func (r *Repository) list(ctx context.Context, where string, args ...any) ([]Domain, error) {
@@ -55,7 +78,7 @@ func (r *Repository) list(ctx context.Context, where string, args ...any) ([]Dom
 
 	domains := []Domain{}
 	for rows.Next() {
-		d, err := scanDomain(rows)
+		d, err := r.scanDomain(rows)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan domain: %w", err)
 		}
@@ -82,7 +105,7 @@ func (r *Repository) ListByNames(ctx context.Context, names []string) ([]Domain,
 }
 
 func (r *Repository) get(ctx context.Context, where string, arg string) (*Domain, error) {
-	d, err := scanDomain(r.db.QueryRowContext(ctx,
+	d, err := r.scanDomain(r.db.QueryRowContext(ctx,
 		`SELECT `+domainColumns+` FROM domains WHERE `+where+` AND deleted_at IS NULL`, arg))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -120,13 +143,17 @@ func (r *Repository) Create(ctx context.Context, domain *Domain) error {
 		domain.CreatedAt = now
 	}
 	domain.UpdatedAt = now
+	secret, config, err := r.sealed(domain)
+	if err != nil {
+		return err
+	}
 
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE domains
 		SET id = ?, hmac_secret = ?, outbound_provider = ?, outbound_config = ?,
 		    created_at = ?, updated_at = ?, deleted_at = NULL
 		WHERE name = ? AND deleted_at IS NOT NULL`,
-		domain.ID, domain.HMACSecret, domain.OutboundProvider, []byte(domain.OutboundConfig),
+		domain.ID, secret, domain.OutboundProvider, config,
 		domain.CreatedAt, domain.UpdatedAt, domain.Name,
 	)
 	if err != nil {
@@ -142,8 +169,8 @@ func (r *Repository) Create(ctx context.Context, domain *Domain) error {
 	`
 
 	_, err = r.db.ExecContext(ctx, query,
-		domain.ID, domain.Name, domain.HMACSecret,
-		domain.OutboundProvider, []byte(domain.OutboundConfig),
+		domain.ID, domain.Name, secret,
+		domain.OutboundProvider, config,
 		domain.CreatedAt, domain.UpdatedAt,
 	)
 	if err != nil {
@@ -164,9 +191,13 @@ func (r *Repository) Update(ctx context.Context, domain *Domain) error {
 	`
 
 	domain.UpdatedAt = time.Now()
+	secret, config, err := r.sealed(domain)
+	if err != nil {
+		return err
+	}
 
-	_, err := r.db.ExecContext(ctx, query,
-		domain.HMACSecret, domain.OutboundProvider, []byte(domain.OutboundConfig),
+	_, err = r.db.ExecContext(ctx, query,
+		secret, domain.OutboundProvider, config,
 		domain.UpdatedAt, domain.ID,
 	)
 	if err != nil {

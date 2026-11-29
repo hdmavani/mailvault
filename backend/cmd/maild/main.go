@@ -121,16 +121,26 @@ func main() {
 	tokenRepo := apitoken.NewRepository(database)
 	authService := auth.NewService(userRepo, tokenRepo, cfg)
 
-	// Saved Cloudflare tokens, encrypted with cloudflare.token_key. Without
-	// the key, tokens are used once and never saved.
+	// cloudflare.token_key encrypts the credentials maild stores: saved
+	// Cloudflare tokens, domain signing secrets and SMTP passwords. Without
+	// it, tokens are used once and never saved, and domain secrets stay as
+	// they are in the database.
 	var sealer *cftoken.Sealer
 	if cfg.Cloudflare.TokenKey != "" {
 		if sealer, err = cftoken.NewSealer(cfg.Cloudflare.TokenKey); err != nil {
 			log.Error("invalid cloudflare.token_key", "error", err)
 			os.Exit(1)
 		}
+		domainRepo.SetSealer(sealer)
+		if n, err := domainRepo.EncryptStored(context.Background()); err != nil {
+			log.Error("failed to encrypt stored domain secrets", "error", err)
+			os.Exit(1)
+		} else if n > 0 {
+			log.Info("encrypted stored domain secrets and SMTP passwords", "count", n)
+		}
 	} else {
-		log.Info("cloudflare.token_key is not set; Cloudflare tokens can be used once but not saved")
+		log.Warn("cloudflare.token_key is not set: domain signing secrets and SMTP passwords are stored unencrypted, " +
+			"and Cloudflare tokens can't be saved. Generate one with: openssl rand -hex 32")
 	}
 	cfTokens := cftoken.NewStore(database, sealer)
 

@@ -24,8 +24,53 @@ func viewDomain(d domain.Domain, full bool) domainView {
 	if !full {
 		v.HMACSecret = ""
 		v.OutboundConfig = nil
+	} else {
+		v.OutboundConfig = redactOutbound(d.OutboundConfig)
 	}
 	return v
+}
+
+// redactOutbound removes the SMTP password from a relay config before it
+// leaves the server, even for admins: the dashboard only needs to know one is
+// set (smtp_pass_set). Leaving the password empty in an update keeps it.
+func redactOutbound(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return json.RawMessage("{}")
+	}
+	if pass, _ := cfg["smtp_pass"].(string); pass != "" {
+		cfg["smtp_pass_set"] = true
+	}
+	delete(cfg, "smtp_pass")
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return out
+}
+
+// keepSMTPPassword fills an update's empty smtp_pass from the stored config,
+// since the dashboard never receives the password to send back
+func keepSMTPPassword(update, stored json.RawMessage) json.RawMessage {
+	var next map[string]any
+	if json.Unmarshal(update, &next) != nil {
+		return update
+	}
+	delete(next, "smtp_pass_set")
+	if pass, _ := next["smtp_pass"].(string); pass == "" {
+		var old domain.OutboundConfigSMTP
+		if json.Unmarshal(stored, &old) == nil && old.Pass != "" {
+			next["smtp_pass"] = old.Pass
+		}
+	}
+	out, err := json.Marshal(next)
+	if err != nil {
+		return update
+	}
+	return out
 }
 
 // canSend reports whether a domain has an SMTP relay configured
@@ -205,7 +250,7 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 		d.OutboundProvider = *input.OutboundProvider
 	}
 	if input.OutboundConfig != nil {
-		d.OutboundConfig = input.OutboundConfig
+		d.OutboundConfig = keepSMTPPassword(input.OutboundConfig, d.OutboundConfig)
 	}
 	if err := s.domainRepo.Update(r.Context(), d); err != nil {
 		s.logger.ErrorContext(r.Context(), "failed to update domain", "error", err)

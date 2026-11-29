@@ -28,8 +28,30 @@ Especially in scope:
 
 Out of scope: spam filtering, and issues that require an already-compromised server or admin account.
 
+## How data is protected
+
+- **In transit:** browsers reach maild over HTTPS through the reverse proxy (maild sends HSTS once it
+  sees HTTPS); the Email Worker posts mail over HTTPS, signed per domain; SMTP relays are reached
+  only over TLS (implicit on 465, STARTTLS otherwise) before credentials are sent.
+- **Stored credentials:** with `cloudflare.token_key` set (the installer sets it), saved Cloudflare
+  tokens, each domain's signing secret and SMTP passwords are encrypted in `mail.db` with
+  AES-256-GCM, each bound to its row. Passwords are bcrypt hashes; agent tokens are stored as
+  SHA-256 hashes.
+- **Never sent to the browser:** SMTP passwords and saved Cloudflare tokens. Domain signing
+  secrets are shown to admins only, for setting up the Worker.
+- **Sessions:** the dashboard's session is an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over
+  HTTPS) that page scripts can't read; changes made with it also need an `X-Requested-With` header
+  that other sites can't send. Agents use bearer tokens.
+- **Pages:** maild sends a Content-Security-Policy (the dashboard may only talk to its own origin),
+  `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`. Mail HTML is sanitized and
+  shown in a sandboxed frame without scripts; remote images load only when the reader allows it.
+- **Not encrypted by maild:** message files (`.eml`) and their metadata. Use full-disk encryption
+  on the server (LUKS, or your provider's encrypted volumes) and encrypt backups.
+
 ## Operating it safely
 
 - Generate each domain's HMAC secret with `scripts/generate-hmac-secret.sh` and never commit it.
-- Keep `backend/configs/maild.yaml` and `frontend/.env.production` out of version control.
+- Keep `backend/configs/maild.yaml` out of version control. It holds `jwt_secret` and
+  `cloudflare.token_key`; back it up separately from `mail.db`, since together they unlock the
+  stored credentials.
 - Expose `maild` only behind an HTTPS reverse proxy; list that proxy in `security.trusted_proxies`.

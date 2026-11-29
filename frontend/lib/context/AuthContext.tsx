@@ -3,7 +3,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { MailServiceAPI, type Me } from "@/lib/api";
-import { clearToken, getToken } from "@/lib/auth";
 import { errorMessage } from "@/lib/format";
 import { Button } from "@/components/ui/Button";
 
@@ -26,11 +25,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setMe(await MailServiceAPI.me());
     }, []);
 
+    // Without a session, the first call answers 401 and goes to sign-in
     const load = useCallback(() => {
-        if (!getToken()) {
-            window.location.href = "/login";
-            return;
-        }
         setError(null);
         refresh().catch((err) => setError(errorMessage(err)));
     }, [refresh]);
@@ -38,8 +34,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     useEffect(load, [load]);
 
     const signOut = useCallback(() => {
-        clearToken();
-        window.location.href = "/login";
+        MailServiceAPI.logout()
+            .catch(() => {}) // Signed out or not, go to sign-in
+            .finally(() => {
+                window.location.href = "/login";
+            });
     }, []);
 
     if (!me) {

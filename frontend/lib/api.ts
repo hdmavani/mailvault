@@ -1,4 +1,3 @@
-import { clearToken, getToken, setToken } from "@/lib/auth";
 
 // Email types matching backend schema
 export type Folder = "inbox" | "sent" | "drafts" | "archive" | "trash";
@@ -44,7 +43,9 @@ export interface OutboundConfig {
   smtp_host?: string;
   smtp_port?: number;
   smtp_user?: string;
+  // Only ever sent to the server; it never comes back. Empty keeps the saved one.
   smtp_pass?: string;
+  smtp_pass_set?: boolean; // a password is saved
 }
 
 export interface Domain {
@@ -235,24 +236,29 @@ export class ApiError extends Error {
 
 type RequestOptions = Omit<RequestInit, "body"> & { body?: BodyInit; json?: unknown };
 
+// The session is an HttpOnly cookie maild sets at sign-in: no script here can
+// read it, and the browser sends it only to this origin. Every request also
+// carries this header, which maild requires for changes made with the cookie;
+// other sites can't add it, so they can't act with the session.
+const SESSION_HEADER = { name: "X-Requested-With", value: "MailService" };
+
 async function send(path: string, { json, headers, ...init }: RequestOptions = {}): Promise<Response> {
-  const token = getToken();
   const h = new Headers(headers);
-  if (token) h.set("Authorization", `Bearer ${token}`);
+  h.set(SESSION_HEADER.name, SESSION_HEADER.value);
   if (json !== undefined) h.set("Content-Type", "application/json");
 
   // Same origin: maild serves the dashboard (`npm run dev` proxies /api to a
   // local maild; see next.config.ts)
   const response = await fetch(path, {
     cache: "no-store",
+    credentials: "same-origin",
     ...init,
     headers: h,
     body: json !== undefined ? JSON.stringify(json) : init.body,
   });
 
   // The session ended (expired, or the account was suspended or deleted)
-  if (response.status === 401 && token) {
-    clearToken();
+  if (response.status === 401 && path !== "/api/login") {
     if (!window.location.pathname.startsWith("/login")) {
       window.location.href = "/login?session=expired";
     }
@@ -286,17 +292,19 @@ export const MailServiceAPI = {
     return json<{ token: string; user: User }>("/api/login", { method: "POST", json: { username, password } });
   },
 
+  // Ends the session: maild clears the cookie
+  logout: () => done("/api/logout", { method: "POST" }),
+
   // Current account
   me: () => json<Me>("/api/me"),
   updateProfile: (profile: { email: string }) => json<Me>("/api/me", { method: "PATCH", json: profile }),
-  // A password change signs out every other session; the server returns a
-  // new token so this one stays signed in
+  // A password change signs out every other session; maild sets a new
+  // session cookie so this one stays signed in
   async changePassword(oldPassword: string, newPassword: string) {
-    const { token } = await json<{ token: string }>("/api/user/password", {
+    await done("/api/user/password", {
       method: "POST",
       json: { old_password: oldPassword, new_password: newPassword },
     });
-    setToken(token);
   },
 
   /**

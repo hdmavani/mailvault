@@ -116,6 +116,7 @@ func (s *Server) handleUpdatePassword(w http.ResponseWriter, r *http.Request) {
 
 	// Every other session for this account is now signed out; this one
 	// continues with the new token
+	auth.SetSessionCookie(w, r, token)
 	respondJSON(w, http.StatusOK, map[string]string{"message": "Password updated successfully", "token": token})
 }
 
