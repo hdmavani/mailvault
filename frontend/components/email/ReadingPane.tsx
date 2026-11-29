@@ -148,7 +148,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
 
     if (loading || (!message && !error)) {
         return (
-            <div className="mx-auto max-w-3xl space-y-6 px-6 py-8 md:px-10">
+            <div className="space-y-6 px-5 py-6 md:px-8">
                 <Skeleton className="h-7 w-2/3" />
                 <div className="space-y-2">
                     <Skeleton className="h-3.5 w-64" />
@@ -298,7 +298,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">
-                <article className="mx-auto max-w-3xl px-6 py-8 md:px-10">
+                <article className="px-5 py-6 md:px-8">
                     <h1 className="text-xl font-semibold leading-snug">{translatedSubject ?? subject}</h1>
 
                     {/* Who it's from carries the weight; the other header fields sit quietly beneath */}
@@ -322,7 +322,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                         </div>
                     </div>
 
-                    <div className="mt-7 border-t pt-7">
+                    <div className="mt-5 border-t pt-5">
                         <MessageBody
                             key={email.id}
                             html={html}
