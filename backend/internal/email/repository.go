@@ -106,6 +106,19 @@ func (r *Repository) Insert(ctx context.Context, email *Email) error {
 	return nil
 }
 
+// HasMessageID reports whether a mailbox already holds a message with this
+// RFC-822 Message-ID, so an import run twice stores nothing twice
+func (r *Repository) HasMessageID(ctx context.Context, mailbox, messageID string) (bool, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM emails WHERE mailbox = ? AND message_id = ?`,
+		mailbox, messageID).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("failed to look up message id: %w", err)
+	}
+	return n > 0, nil
+}
+
 // GetByID retrieves an email by its ID
 func (r *Repository) GetByID(ctx context.Context, id string) (*Email, error) {
 	var email Email

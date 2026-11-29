@@ -2,7 +2,7 @@
 # Builds maild with the dashboard inside it: one binary that serves the API
 # and the dashboard on one port.
 #
-#   scripts/build.sh                    # → backend/bin/maild, backend/bin/create-admin
+#   scripts/build.sh                    # → backend/bin/maild, create-admin, import-eml
 #   VERSION=v1.2.3 OUT=dist/bin scripts/build.sh
 #   GOOS=linux GOARCH=arm64 scripts/build.sh
 #
@@ -44,5 +44,6 @@ cd "$root/backend"
 export CGO_ENABLED="${CGO_ENABLED:-0}" # SQLite is pure Go, so static binaries work
 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "$out/maild" ./cmd/maild
 go build -trimpath -ldflags "-s -w" -o "$out/create-admin" ./cmd/create-admin
+go build -trimpath -ldflags "-s -w" -o "$out/import-eml" ./cmd/import-eml
 
 echo "==> Done: $out/maild (API and dashboard on one port)"
