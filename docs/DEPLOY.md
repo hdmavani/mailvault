@@ -14,7 +14,7 @@ the variables in [Inputs](#inputs).
 ## How it fits together
 
 ```
-Sender → Cloudflare MX → Email Worker (one per domain) ──HTTPS + HMAC──┐
+Sender → Cloudflare MX → Email Worker (one for all domains) ─HTTPS + HMAC─┐
                                                                        ▼
 Browser ──HTTPS──► nginx ──► maild 127.0.0.1:9876 ─► SQLite + .eml files
                               ├─ /api/*, /health → API
@@ -251,16 +251,20 @@ curl -fsS "https://$HOST/api/domains" -H "Authorization: Bearer $TOKEN" \
 The response has the domain's `hmac_secret`. The Worker signs with it in Step 8. Don't save it
 anywhere else. An admin can read it again under Settings → Domains.
 
-### 8. Email Worker (one per domain)
+### 8. Email Worker (one for all domains)
 
-Each Worker holds one domain's HMAC secret, so deploy one Worker per mail domain with a unique name.
+One Worker, `mailservice-inbound`, serves every mail domain in a Cloudflare account. Each domain's
+signing secret is its own secret in it, `HMAC_KEY_` plus the domain in capitals with `-` as `__`
+and `.` as `_` (`example.com` → `HMAC_KEY_EXAMPLE_COM`, `mail.my-co.com` → `HMAC_KEY_MAIL_MY__CO_COM`);
+`INBOUND_API` is shared. For a second domain, skip the deploy and add its secret and catch-all.
 This needs Cloudflare access: an operator runs `npx wrangler login`, or provides
 `CLOUDFLARE_API_TOKEN` (with the Workers: Edit permission, formerly Workers Scripts) in the environment.
 
 **Or let the dashboard do Steps 8 and 9.** Once maild is reachable at `https://$HOST`, the
 operator opens Settings → Domains → Setup guide there, follows **Create the token in Cloudflare**
 (it opens Cloudflare's token form with the name and permissions filled in), pastes the token under
-**Connect automatically**, and maild deploys `mailservice-inbound-<domain>` with both secrets,
+**Connect automatically**, and maild deploys `mailservice-inbound` with the domain's secret (keeping
+the other domains' secrets),
 enables Email Routing, sets the catch-all to the Worker and points every enabled address rule at it
 too (Cloudflare checks those before the catch-all; disabled rules are left alone). The token needs two permission
 policies: an account policy with **Workers: Edit**, and a zone policy limited to the mail domains
@@ -275,13 +279,18 @@ result, and the run is safe to repeat (for example after rotating the domain's s
 skip to Step 10.
 
 ```bash
-cp -r /opt/mailservice/current/worker "/tmp/worker-$MAIL_DOMAIN" && cd "/tmp/worker-$MAIL_DOMAIN"
-sed -i "s/^name = .*/name = \"mailservice-inbound-${MAIL_DOMAIN//./-}\"/" wrangler.toml
-printf 'addresses = ["*@%s"]\n' "$MAIL_DOMAIN" >> wrangler.toml   # deploy also sets the catch-all (Step 9)
+SECRET_NAME="HMAC_KEY_$(printf '%s' "$MAIL_DOMAIN" | tr '[:lower:]' '[:upper:]' | sed -e 's/-/__/g' -e 's/\./_/g')"
+cp -r /opt/mailservice/current/worker /tmp/mailservice-worker && cd /tmp/mailservice-worker
+# One catch-all entry per domain the Worker serves; deploy sets them (Step 9)
+printf 'addresses = ["*@%s"]\n' "$MAIL_DOMAIN" >> wrangler.toml
 npx wrangler deploy                     # needs Wrangler 4.113+ and Email Routing on (Step 9, first part)
-npx wrangler secret put HMAC_KEY        # paste the domain's hmac_secret from Step 7
-printf '%s' "https://$HOST/api/inbound/email" | npx wrangler secret put INBOUND_API
+npx wrangler secret put "$SECRET_NAME"  # paste the domain's hmac_secret from Step 7
+printf '%s' "https://$HOST/api/inbound/email" | npx wrangler secret put INBOUND_API   # first domain only
 ```
+
+Older versions deployed one Worker per domain (`mailservice-inbound-<domain>`, secret `HMAC_KEY`).
+Those keep working; running Connect automatically moves a domain to the shared Worker and says when
+its old Worker can be deleted.
 
 ### 9. Route the domain's mail to the Worker
 
@@ -297,7 +306,7 @@ Done by the operator in the Cloudflare dashboard, before the `wrangler deploy` i
    Worker** → the Worker from Step 8 → **Save**.
 
 Check: the domain's **Routing Rules** show the catch-all as Active, sending to
-`mailservice-inbound-<domain>`.
+`mailservice-inbound`.
 
 ### 10. Sending: the operator's SMTP credentials
 

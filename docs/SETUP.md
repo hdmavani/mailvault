@@ -99,18 +99,19 @@ wrangler login
 
 ### 3. Configure Worker Secrets
 
-The worker needs two environment variables:
+The worker serves all your domains. It needs one signing secret per domain, plus the inbound URL:
 
 ```bash
-# The domain's HMAC secret (Settings > Domains in the dashboard)
-wrangler secret put HMAC_KEY
+# Each domain's HMAC secret (Settings > Domains in the dashboard), named after the
+# domain: HMAC_KEY_ + the domain in capitals, "-" as "__" and "." as "_"
+wrangler secret put HMAC_KEY_EXAMPLE_COM
 
 # Your backend API endpoint (e.g., https://mail.yourdomain.com/api/inbound/email)
 wrangler secret put INBOUND_API
 ```
 
 When prompted, paste:
-- **HMAC_KEY**: the domain's secret from Settings > Domains (or paste your own from Part 1 when adding the domain)
+- **HMAC_KEY_EXAMPLE_COM** (one per domain): the domain's secret from Settings > Domains
 - **INBOUND_API**: `https://mail.example.com/api/inbound/email` (or your-domain.com)
 
 ### 4. Deploy the Worker

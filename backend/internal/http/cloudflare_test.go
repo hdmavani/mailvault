@@ -96,10 +96,10 @@ func TestConnectCloudflare(t *testing.T) {
 
 	var res connectCloudflareResponse
 	e.expect(e.do(http.MethodPost, path, admin, body), http.StatusOK, &res)
-	if !res.OK || len(res.Steps) != 5 || res.Worker != "mailservice-inbound-example-com" {
+	if !res.OK || len(res.Steps) != 5 || res.Worker != "mailservice-inbound" {
 		t.Fatalf("response = %+v", res)
 	}
-	if secrets["HMAC_KEY"] != d.HMACSecret || secrets["INBOUND_API"] != body["inbound_url"] {
+	if secrets["HMAC_KEY_EXAMPLE_COM"] != d.HMACSecret || secrets["INBOUND_API"] != body["inbound_url"] {
 		t.Fatalf("worker secrets = %v", secrets)
 	}
 	for _, tok := range *tokens {
@@ -225,7 +225,7 @@ func TestAddDomainFromCloudflare(t *testing.T) {
 		Workers   []struct{ Name string }
 	}
 	e.expect(e.do(http.MethodGet, base+"/zones/fresh.test/email", admin, nil), http.StatusOK, &setup)
-	if setup.Zone != "fresh.test" || setup.Suggested != "mailservice-inbound-fresh-test" {
+	if setup.Zone != "fresh.test" || setup.Suggested != "mailservice-inbound" {
 		t.Fatalf("setup = %+v", setup)
 	}
 
@@ -247,7 +247,7 @@ func TestAddDomainFromCloudflare(t *testing.T) {
 	for _, d := range domains {
 		if d.Name == "fresh.test" {
 			found = true
-			if d.HMACSecret == "" || secrets["HMAC_KEY"] != d.HMACSecret {
+			if d.HMACSecret == "" || secrets["HMAC_KEY_FRESH_TEST"] != d.HMACSecret {
 				t.Errorf("worker secret doesn't match the new domain's")
 			}
 		}

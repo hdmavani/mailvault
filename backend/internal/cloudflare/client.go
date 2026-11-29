@@ -183,7 +183,7 @@ func (c *Client) FindZone(ctx context.Context, name string) (*Zone, error) {
 // UploadWorker creates or replaces a module Worker with its secrets. Secrets
 // go up as secret_text bindings in the same request, so the script never
 // runs without them.
-func (c *Client) UploadWorker(ctx context.Context, accountID, name, script string, secrets map[string]string) error {
+func (c *Client) UploadWorker(ctx context.Context, accountID, name, script string, secrets map[string]string, keepSecrets bool) error {
 	type binding struct {
 		Type string `json:"type"`
 		Name string `json:"name"`
@@ -193,7 +193,13 @@ func (c *Client) UploadWorker(ctx context.Context, accountID, name, script strin
 		MainModule        string    `json:"main_module"`
 		CompatibilityDate string    `json:"compatibility_date"`
 		Bindings          []binding `json:"bindings"`
+		// Binding types carried over from the current version; the ones in
+		// Bindings replace same-named ones
+		KeepBindings []string `json:"keep_bindings,omitempty"`
 	}{MainModule: "index.js", CompatibilityDate: CompatibilityDate}
+	if keepSecrets {
+		meta.KeepBindings = []string{"secret_text"}
+	}
 	for k, v := range secrets {
 		meta.Bindings = append(meta.Bindings, binding{Type: "secret_text", Name: k, Text: v})
 	}

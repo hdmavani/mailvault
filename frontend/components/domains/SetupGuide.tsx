@@ -14,25 +14,33 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { useAuth } from "@/lib/context/AuthContext";
 import { CloudflareConnect } from "@/components/domains/CloudflareConnect";
 
-// One Worker per domain, because each holds one domain's signing secret. The
-// same name Connect automatically uses, so both paths end in the same place.
-function workerName(domain: string) {
-    return `mailservice-inbound-${domain.toLowerCase().replace(/\./g, "-")}`;
+// One Worker serves every domain, the same one Connect automatically deploys.
+// Each domain's signing secret is its own secret in it, named by secretName.
+const WORKER = "mailservice-inbound";
+
+// The Worker's secret for domain: HMAC_KEY_ and the domain in capitals with
+// "-" as "__" and "." as "_" (worker/index.js reads the same name)
+function secretName(domain: string) {
+    return "HMAC_KEY_" + domain.toUpperCase().replace(/-/g, "__").replace(/\./g, "_");
 }
 
-// addresses makes Wrangler set the domain's catch-all to this Worker on deploy
-// (Wrangler 4.113 or later), which is step 5 done for you
+// addresses makes Wrangler set the domains' catch-alls to this Worker on
+// deploy (Wrangler 4.113 or later), which is step 5 done for you. It lists
+// every domain the Worker serves.
 function wranglerToml(domain: string) {
-    return `name = "${workerName(domain)}"
+    return `name = "${WORKER}"
 main = "index.js"
 compatibility_date = "2025-01-01"
+# One entry per domain this Worker serves; keep the ones already here
 addresses = ["*@${domain}"]`;
 }
 
-const CLI_COMMANDS = `npx wrangler login
+function cliCommands(domain: string) {
+    return `npx wrangler login
 npx wrangler deploy
-npx wrangler secret put HMAC_KEY      # paste the signing secret from step 4
-npx wrangler secret put INBOUND_API   # paste the inbound URL from step 4`;
+npx wrangler secret put ${secretName(domain)}   # paste the signing secret from step 4
+npx wrangler secret put INBOUND_API   # paste the inbound URL from step 4 (once)`;
+}
 
 // Deep links into the Cloudflare dashboard; they survive menu renames better
 // than written paths do
@@ -78,7 +86,7 @@ function Step({ n, title, id, children }: { n: number; title: string; id?: strin
 }
 
 const problems: { signal: string; fix: (domain: string) => React.ReactNode }[] = [
-    { signal: "403 Invalid signature", fix: () => <>HMAC_KEY doesn&apos;t match this domain&apos;s secret. Copy it again from step 4 and redeploy.</> },
+    { signal: "403 Invalid signature", fix: (d) => <>The Worker&apos;s <Code>{secretName(d)}</Code> doesn&apos;t match this domain&apos;s secret. Copy it again from step 4 and redeploy.</> },
     { signal: "403 Domain not configured", fix: (d) => <>The mail was for a domain other than <Code>{d}</Code> as added here. Check for a typo or a subdomain.</> },
     { signal: "400 Mailbox does not belong to domain", fix: () => <>The worker forwarded an address on another domain. Give each domain its own routing rule.</> },
     { signal: "507 Insufficient Storage", fix: () => <>This account is past its storage limit. See Settings › Account.</> },
@@ -97,7 +105,8 @@ export function SetupGuide({ script }: { script: string | null }) {
     const [method, setMethod] = useState<"dashboard" | "cli">("dashboard");
 
     const domain = domains.find((d) => d.id === params.get("domain")) ?? domains[0];
-    const worker = domain ? workerName(domain.name) : "";
+    const worker = WORKER;
+    const secret = domain ? secretName(domain.name) : "";
     // maild serves this page, so its origin is where the Worker posts mail
     const apiBase = typeof window !== "undefined" ? window.location.origin : "";
     const inboundUrl = `${apiBase}/api/inbound/email`;
@@ -230,7 +239,8 @@ export function SetupGuide({ script }: { script: string | null }) {
 
                     {method === "dashboard" ? (
                         <p>
-                            Open <External href={LINKS.workers}>Workers &amp; Pages</External>, choose{" "}
+                            Already have the <Code>{worker}</Code> worker from another domain? Skip to step 4. Otherwise open{" "}
+                            <External href={LINKS.workers}>Workers &amp; Pages</External>, choose{" "}
                             <span className="font-medium text-foreground">Create</span>, start from the{" "}
                             <span className="font-medium text-foreground">Hello world</span> template, name it <Code>{worker}</Code> and
                             deploy. Then choose <span className="font-medium text-foreground">Edit code</span>, replace the code with the
@@ -243,7 +253,7 @@ export function SetupGuide({ script }: { script: string | null }) {
                                 a new folder, then run these commands there:
                             </p>
                             <CodeBlock code={wranglerToml(domain.name)} filename="wrangler.toml" />
-                            <CodeBlock code={CLI_COMMANDS} title="Terminal" />
+                            <CodeBlock code={cliCommands(domain.name)} title="Terminal" />
                         </>
                     )}
 
@@ -263,16 +273,16 @@ export function SetupGuide({ script }: { script: string | null }) {
                             <>The <Code>wrangler secret put</Code> commands from step 3 ask for these values.</>
                         )}
                     </p>
-                    <div className="grid gap-3 sm:grid-cols-[8rem_1fr] sm:items-center">
-                        <span className="font-mono text-xs text-foreground">HMAC_KEY</span>
+                    <div className="grid gap-3 sm:grid-cols-[minmax(8rem,auto)_1fr] sm:items-center">
+                        <span className="break-all font-mono text-xs text-foreground">{secret}</span>
                         <CopyField value={domain.hmac_secret} masked />
                         <span className="font-mono text-xs text-foreground">INBOUND_API</span>
                         <CopyField value={inboundUrl} />
                     </div>
                     <p>
-                        A worker holds one HMAC_KEY and each domain has its own secret, so each domain gets its own
-                        worker, named after the domain as above. If you rotate this
-                        domain&apos;s secret, update HMAC_KEY straight away, because mail is refused until you do.
+                        One worker serves all your domains: each domain has its own secret in it, named after the domain
+                        as above, and INBOUND_API is shared. If you rotate this domain&apos;s secret, update{" "}
+                        <Code>{secret}</Code> straight away, because its mail is refused until you do.
                     </p>
                 </Step>
 

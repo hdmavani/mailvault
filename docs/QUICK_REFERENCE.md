@@ -39,7 +39,7 @@ tail -f /var/log/maild/maild.log | grep -E 'rejected:|failed to'
 **Quick Fix:**
 ```bash
 # Verify worker env matches domain secret in backend DB
-# Update in Cloudflare: Workers → Settings → Variables → HMAC_KEY
+# Update in Cloudflare: Workers → mailservice-inbound → Settings → Variables → HMAC_KEY_<DOMAIN>
 ```
 
 ### 2️⃣ Cloudflare IP Not Allowed

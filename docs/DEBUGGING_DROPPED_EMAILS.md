@@ -49,7 +49,7 @@ grep "rejected: HMAC verification failed" /path/to/logs
 ```
 
 **Fix**:
-- Verify `env.HMAC_KEY` in Cloudflare Worker matches domain's HMAC secret in backend database
+- Verify the Worker's secret for the domain (`HMAC_KEY_EXAMPLE_COM` for example.com; `HMAC_KEY` on older one-domain Workers) matches the domain's HMAC secret in the backend database
 - Check server time synchronization (use NTP)
 - Ensure both worker and backend use UTF-8 encoding for secrets
 
@@ -205,7 +205,7 @@ tail -f /path/to/backend/logs/maild.log
 ```bash
 # In Cloudflare Dashboard → Workers → Settings → Variables
 INBOUND_API = https://your-backend.com/api/inbound/email
-HMAC_KEY = your-secret-key
+HMAC_KEY_EXAMPLE_COM = example.com's signing secret (one per domain)
 ```
 
 **Backend Configuration** (`backend/configs/maild.yaml`):

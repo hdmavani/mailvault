@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -18,22 +19,34 @@ var WorkerScript string
 // CompatibilityDate matches worker/wrangler.toml
 const CompatibilityDate = "2025-01-01"
 
-// WorkerPrefix starts every Worker name; the domain follows with dots as dashes
-const WorkerPrefix = "mailservice-inbound-"
+// SharedWorker is the one Email Worker that serves every domain in a
+// Cloudflare account. Each domain's signing secret is its own binding
+// (SecretName), so adding a domain adds a secret instead of a Worker.
+const SharedWorker = "mailservice-inbound"
+
+// LegacyWorkerPrefix started the one-Worker-per-domain names older versions
+// deployed (mailservice-inbound-example-com)
+const LegacyWorkerPrefix = "mailservice-inbound-"
 
 // maxWorkerName is Cloudflare's limit on a Worker's name
 const maxWorkerName = 63
 
 var workerNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-// WorkerName is the Worker that serves domain, one per domain because each
-// Worker holds one domain's signing secret
-func WorkerName(domain string) (string, error) {
-	name := WorkerPrefix + strings.ReplaceAll(strings.ToLower(domain), ".", "-")
-	if len(name) > maxWorkerName || !workerNamePattern.MatchString(name) {
-		return "", fmt.Errorf("%q is too long or unusual for a Worker name; set this domain up by hand", domain)
-	}
-	return name, nil
+// LegacyWorkerName is the per-domain Worker older versions deployed for domain
+func LegacyWorkerName(domain string) string {
+	return LegacyWorkerPrefix + strings.ReplaceAll(strings.ToLower(domain), ".", "-")
+}
+
+// SecretName is the binding that holds domain's signing secret in the shared
+// Worker: HMAC_KEY_ and the domain in capitals with "-" as "__" and "." as
+// "_" (mail.example-co.com -> HMAC_KEY_MAIL_EXAMPLE__CO_COM). Domain labels
+// can't start or end with "-", so the mapping can't collide. worker/index.js
+// computes the same name.
+func SecretName(domain string) string {
+	s := strings.ToUpper(strings.TrimSpace(domain))
+	s = strings.ReplaceAll(s, "-", "__")
+	return "HMAC_KEY_" + strings.ReplaceAll(s, ".", "_")
 }
 
 // Permissions the setup token needs, as Cloudflare's token editor names them.
@@ -61,10 +74,10 @@ type Step struct {
 // Setup is what a domain's inbound path needs
 type Setup struct {
 	Domain     string // the zone's name, e.g. example.com
-	HMACSecret string // the domain's signing secret, becomes HMAC_KEY
+	HMACSecret string // the domain's signing secret, becomes SecretName(Domain)
 	InboundURL string // https://<host>/api/inbound/email, becomes INBOUND_API
-	// Worker to deploy to, e.g. an existing Email Worker the operator chose to
-	// reuse; its code and secrets are replaced. Empty means WorkerName(Domain).
+	// Worker to deploy to. Empty means SharedWorker. Its code is replaced and
+	// this domain's secret added; other domains' secrets stay.
 	Worker string
 }
 
@@ -85,10 +98,7 @@ func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 
 	// 1. The zone, and the account that holds it
 	const zoneTitle = "Find the domain on Cloudflare"
-	worker, err := WorkerName(s.Domain)
-	if err != nil && s.Worker == "" {
-		return fail("zone", zoneTitle, err, "")
-	}
+	worker := SharedWorker
 	if s.Worker != "" {
 		if !validWorkerName(s.Worker) {
 			return fail("zone", zoneTitle, fmt.Errorf("%q isn't a valid Worker name", s.Worker), "")
@@ -109,16 +119,18 @@ func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 	}
 	pass("zone", zoneTitle, detail)
 
-	// 2. The Worker, with HMAC_KEY and INBOUND_API
+	// 2. The shared Worker: this domain's secret is added, the others kept
 	const workerTitle = "Deploy the Email Worker"
+	secret := SecretName(s.Domain)
 	err = c.UploadWorker(ctx, zone.AccountID, worker, WorkerScript, map[string]string{
-		"HMAC_KEY":    s.HMACSecret,
+		secret:        s.HMACSecret,
 		"INBOUND_API": s.InboundURL,
-	})
+	}, true)
 	if err != nil {
 		return fail("worker", workerTitle, err, PermWorkers)
 	}
-	pass("worker", workerTitle, fmt.Sprintf("Deployed %s with this domain's signing secret, posting to %s", worker, s.InboundURL))
+	pass("worker", workerTitle, fmt.Sprintf("Deployed %s with this domain's signing secret (%s; other domains' secrets kept), posting to %s",
+		worker, secret, s.InboundURL))
 
 	// 3. Email Routing, which adds the MX and SPF records
 	const routingTitle = "Turn on Email Routing"
@@ -196,6 +208,12 @@ func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 	if len(disabled) > 0 {
 		detail += fmt.Sprintf(". Left %d disabled rule(s) as they are (%s); if you turn one on, it takes that address away from MailService",
 			len(disabled), strings.Join(disabled, ", "))
+	}
+	// An older version's per-domain Worker no longer gets this domain's mail
+	if legacy := LegacyWorkerName(s.Domain); legacy != worker {
+		if names, err := c.WorkerNames(ctx, zone.AccountID); err == nil && slices.Contains(names, legacy) {
+			detail += ". The old Worker " + legacy + " no longer receives mail; you can delete it in Workers & Pages"
+		}
 	}
 	pass("rules", rulesTitle, detail)
 	return steps, true

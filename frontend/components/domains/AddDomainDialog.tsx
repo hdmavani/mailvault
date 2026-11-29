@@ -352,7 +352,7 @@ function AccountStep(props: {
             <form id="cf-account" onSubmit={props.onSubmit} className="space-y-3">
                 <p className="text-[13px] text-muted-foreground">
                     <a
-                        href={tokenTemplateURL("your domains")}
+                        href={tokenTemplateURL()}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"
@@ -458,10 +458,10 @@ function ReviewStep({
                                 </span>
                                 <span className="block text-xs text-muted-foreground">
                                     {!w.exists
-                                        ? "Created with this domain's signing secret."
+                                        ? "One Worker for all your domains, created now with this domain's signing secret."
                                         : w.mailservice
-                                            ? "Reused: its signing secret and inbound URL are replaced with this domain's, and its code updated."
-                                            : "Reused: its code and settings are replaced with MailService's, so whatever it does today stops."}
+                                            ? "Reused: this domain's signing secret is added and its code updated. Other domains' secrets stay."
+                                            : "Reused: its code is replaced with MailService's, so whatever it does today stops."}
                                     {w.routes.length > 0 && ` Receives mail for: ${w.routes.join(", ")}.`}
                                 </span>
                             </span>
@@ -555,7 +555,7 @@ function ManualForm({
                 <Field
                     label="Signing secret"
                     htmlFor="domain-secret"
-                    hint="Only if a Worker is already deployed with a secret you have a copy of. Cloudflare never shows a Worker's secrets, so if you don't have it, leave this empty and update the Worker's HMAC_KEY instead."
+                    hint="Only if a Worker is already deployed with a secret you have a copy of. Cloudflare never shows a Worker's secrets, so if you don't have it, leave this empty and set the new secret in the Worker instead."
                 >
                     <div className="flex gap-2">
                         <Input id="domain-secret" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Leave empty to generate one" className="font-mono text-xs" />

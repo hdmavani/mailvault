@@ -169,7 +169,7 @@ func newFake(t *testing.T) (*fakeCloudflare, *Client) {
 		rules: []map[string]any{
 			rule("r1", "sales@example.com", true, map[string]any{"type": "forward", "value": []string{"boss@elsewhere.test"}}),
 			rule("r2", "old@example.com", false, map[string]any{"type": "forward", "value": []string{"x@elsewhere.test"}}),
-			rule("r3", "ops@example.com", true, map[string]any{"type": "worker", "value": []string{"mailservice-inbound-example-com"}}),
+			rule("r3", "ops@example.com", true, map[string]any{"type": "worker", "value": []string{"mailservice-inbound"}}),
 			rule("r4", "void@example.com", true, map[string]any{"type": "drop"}),
 		},
 	}
@@ -221,8 +221,15 @@ func TestConnectSetsUpEverything(t *testing.T) {
 		}
 		secrets[m["name"].(string)] = m["text"].(string)
 	}
-	if secrets["HMAC_KEY"] != "s3cret" || secrets["INBOUND_API"] != setup.InboundURL {
+	if secrets["HMAC_KEY_EXAMPLE_COM"] != "s3cret" || secrets["INBOUND_API"] != setup.InboundURL || len(secrets) != 2 {
 		t.Errorf("secrets = %v", secrets)
+	}
+	// Other domains' secrets in the shared Worker are kept
+	if keep, _ := json.Marshal(f.workerMeta["keep_bindings"]); string(keep) != `["secret_text"]` {
+		t.Errorf("keep_bindings = %s", keep)
+	}
+	if f.uploadedTo != SharedWorker {
+		t.Errorf("deployed to %q, want the shared Worker", f.uploadedTo)
 	}
 
 	if !f.routingEnabled {
@@ -231,7 +238,7 @@ func TestConnectSetsUpEverything(t *testing.T) {
 
 	// The catch-all now hands every message to the Worker
 	actions, _ := json.Marshal(f.catchAllPut["actions"])
-	if string(actions) != `[{"type":"worker","value":["mailservice-inbound-example-com"]}]` || f.catchAllPut["enabled"] != true {
+	if string(actions) != `[{"type":"worker","value":["mailservice-inbound"]}]` || f.catchAllPut["enabled"] != true {
 		t.Errorf("catch-all = %v", f.catchAllPut)
 	}
 	if !strings.Contains(steps[3].Detail, "me@elsewhere.test") {
@@ -240,7 +247,7 @@ func TestConnectSetsUpEverything(t *testing.T) {
 
 	// Enabled address rules now hand mail to the Worker too; a disabled one is
 	// left alone, and so is one that already sends to the Worker
-	toWorker := `[{"type":"worker","value":["mailservice-inbound-example-com"]}]`
+	toWorker := `[{"type":"worker","value":["mailservice-inbound"]}]`
 	for _, id := range []string{"r1", "r3", "r4"} {
 		if got := f.ruleAction(id); got != toWorker {
 			t.Errorf("rule %s actions = %s", id, got)
@@ -319,12 +326,36 @@ func TestConnectStopsAtFirstFailure(t *testing.T) {
 	})
 }
 
-func TestWorkerName(t *testing.T) {
-	if n, err := WorkerName("mail.Example.com"); err != nil || n != "mailservice-inbound-mail-example-com" {
-		t.Fatalf("got %q, %v", n, err)
+func TestSecretName(t *testing.T) {
+	for domain, want := range map[string]string{
+		"example.com":         "HMAC_KEY_EXAMPLE_COM",
+		"mail.Example-co.com": "HMAC_KEY_MAIL_EXAMPLE__CO_COM",
+		"a-b.com":             "HMAC_KEY_A__B_COM",
+		"a.b.com":             "HMAC_KEY_A_B_COM",
+	} {
+		if got := SecretName(domain); got != want {
+			t.Errorf("SecretName(%q) = %q, want %q", domain, got, want)
+		}
 	}
-	if _, err := WorkerName(strings.Repeat("a", 50) + ".com"); err == nil {
-		t.Fatal("over-long name accepted")
+	if LegacyWorkerName("mail.Example.com") != "mailservice-inbound-mail-example-com" {
+		t.Error("legacy name changed")
+	}
+}
+
+// Adding a second domain keeps the first domain's secret in the shared Worker
+// and points out an older per-domain Worker
+func TestConnectSharesOneWorker(t *testing.T) {
+	f, c := newFake(t)
+	f.scripts = map[string][]string{"mailservice-inbound-example-com": {"HMAC_KEY", "INBOUND_API"}}
+	steps, ok := Connect(context.Background(), c, setup)
+	if !ok {
+		t.Fatalf("steps = %+v", steps)
+	}
+	if f.uploadedTo != SharedWorker {
+		t.Fatalf("deployed to %q", f.uploadedTo)
+	}
+	if !strings.Contains(steps[4].Detail, "old Worker mailservice-inbound-example-com") {
+		t.Errorf("old Worker not mentioned: %q", steps[4].Detail)
 	}
 }
 
@@ -361,14 +392,14 @@ func TestInspectReadsRoutingAndWorkers(t *testing.T) {
 	if w := byName["old-mail"]; !w.MailService || !w.Exists || len(w.Routes) != 1 || w.Routes[0] != "help@example.com" {
 		t.Errorf("old-mail = %+v", w)
 	}
-	if w, ok := byName["mailservice-inbound-example-com"]; !ok || w.Exists {
-		t.Errorf("default worker = %+v (present %v)", w, ok)
+	if w, ok := byName[SharedWorker]; !ok || w.Exists {
+		t.Errorf("shared worker = %+v (present %v)", w, ok)
 	}
 	if _, ok := byName["unrelated"]; ok {
 		t.Error("lists a Worker the domain doesn't route to")
 	}
-	if setup.Suggested != "old-mail" {
-		t.Errorf("suggested %q, want the MailService Worker already in use", setup.Suggested)
+	if setup.Suggested != SharedWorker {
+		t.Errorf("suggested %q, want the shared Worker", setup.Suggested)
 	}
 	// Read-only
 	for _, call := range f.calls {

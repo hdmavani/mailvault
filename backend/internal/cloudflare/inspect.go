@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // WorkerInfo is an Email Worker a domain could use
 type WorkerInfo struct {
 	Name string `json:"name"`
-	// It has HMAC_KEY and INBOUND_API: a MailService Email Worker (for this
-	// or another server). Reusing it only updates its secrets and code.
+	// It has INBOUND_API and a signing secret: a MailService Email Worker.
+	// Reusing it adds this domain's secret and keeps the others.
 	MailService bool `json:"mailservice"`
 	// What sends mail to it in this domain: "catch-all" and addresses
 	Routes []string `json:"routes"`
@@ -29,20 +30,16 @@ type EmailSetup struct {
 	// Enabled address rules, and how many already send to a Worker
 	Rules       int `json:"rules"`
 	RulesWorker int `json:"rules_worker"`
-	// Workers the domain's routing uses now, then MailService's default name
+	// Workers the domain's routing uses now, then the shared MailService Worker
 	Workers []WorkerInfo `json:"workers"`
-	// The Worker to use: the MailService Worker routing already uses, else
-	// the default name (new, or an earlier MailService deploy)
+	// The Worker to use: always the shared one, so every domain uses one Worker
 	Suggested string `json:"suggested"`
 }
 
 // Inspect reads a domain's Email Routing and the Workers it uses, without
 // changing anything
 func Inspect(ctx context.Context, c *Client, domain string) (*EmailSetup, error) {
-	defaultName, err := WorkerName(domain)
-	if err != nil {
-		return nil, err
-	}
+	defaultName := SharedWorker
 	zone, err := c.FindZone(ctx, domain)
 	if err != nil {
 		return nil, fmt.Errorf("%s", explain(err, PermZoneRead, domain))
@@ -118,19 +115,15 @@ func Inspect(ctx context.Context, c *Client, domain string) (*EmailSetup, error)
 		}
 		if info.Exists {
 			if names, err := c.WorkerBindingNames(ctx, zone.AccountID, name); err == nil {
-				info.MailService = slices.Contains(names, "HMAC_KEY") && slices.Contains(names, "INBOUND_API")
+				info.MailService = slices.Contains(names, "INBOUND_API") && slices.ContainsFunc(names, func(n string) bool {
+					return n == "HMAC_KEY" || strings.HasPrefix(n, "HMAC_KEY_")
+				})
 			}
 		}
 		out.Workers = append(out.Workers, info)
 	}
 
 	out.Suggested = defaultName
-	for _, w := range out.Workers {
-		if w.MailService && len(w.Routes) > 0 && validWorkerName(w.Name) {
-			out.Suggested = w.Name
-			break
-		}
-	}
 	return out, nil
 }
 

@@ -10,6 +10,7 @@ import {
     type SavedCloudflareToken,
 } from "@/lib/api";
 import { errorMessage } from "@/lib/format";
+import { APP_NAME } from "@/lib/brand";
 import { Button } from "@/components/ui/Button";
 import { Field, FormMessage } from "@/components/ui/Field";
 import { Input } from "@/components/ui/Input";
@@ -30,15 +31,16 @@ const PERMISSIONS = [
 // tokenTemplateURL opens Cloudflare's Create Token form with the name and
 // permissions filled in, so the admin only reviews it, narrows the zones and
 // creates it. Cloudflare drops a key it doesn't recognise without saying so,
-// which is why the panel still lists the permissions to check.
-export function tokenTemplateURL(domainName: string): string {
+// which is why the panel still lists the permissions to check. One token can
+// serve every domain, so it's simply named after the product.
+export function tokenTemplateURL(): string {
     const keys = PERMISSIONS.map(({ key, type }) => ({ key, type }));
     // encodeURIComponent rather than URLSearchParams, which writes spaces as "+"
     const query = [
         ["permissionGroupKeys", JSON.stringify(keys)],
         ["accountId", "*"],
         ["zoneId", "all"],
-        ["name", `MailService ${domainName}`],
+        ["name", APP_NAME],
     ]
         .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
         .join("&");
@@ -321,7 +323,7 @@ function TokenSteps({ domain }: { domain: Domain }) {
             <ol className="list-decimal space-y-1.5 pl-5 leading-relaxed">
                 <li>
                     <a
-                        href={tokenTemplateURL(domain.name)}
+                        href={tokenTemplateURL()}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-0.5 font-medium text-foreground underline underline-offset-4"

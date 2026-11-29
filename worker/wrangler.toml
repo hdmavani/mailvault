@@ -2,7 +2,8 @@
 # signed with the domain's HMAC secret.
 #
 # Deploy:   npx wrangler deploy
-# Secrets:  npx wrangler secret put HMAC_KEY      (the domain's signing secret)
+# Secrets:  npx wrangler secret put HMAC_KEY_EXAMPLE_COM   (one per domain: HMAC_KEY_ + the
+#             domain in capitals, "-" as "__", "." as "_"; the domain's signing secret)
 #           npx wrangler secret put INBOUND_API   (https://<your host>/api/inbound/email)
 #
 # Then route mail to it: Compute > Email Service > Email Routing > your domain >

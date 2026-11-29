@@ -1,8 +1,16 @@
+// One Worker serves every domain: each domain's signing secret is its own
+// binding, HMAC_KEY_<DOMAIN> with "-" as "__" and "." as "_"
+// (mail.example-co.com -> HMAC_KEY_MAIL_EXAMPLE__CO_COM). HMAC_KEY is the
+// single secret of an older one-domain Worker.
+function secretName(domain) {
+  return 'HMAC_KEY_' + domain.toUpperCase().replace(/-/g, '__').replace(/\./g, '_');
+}
+
 export default {
   async email(message, env, ctx) {
     const timestamp = Math.floor(Date.now() / 1000);
     const mailbox = message.to;
-    const domain = message.to.split('@')[1];
+    const domain = message.to.split('@')[1].toLowerCase();
 
     try {
       // message.raw is a ReadableStream, convert to Uint8Array
@@ -31,8 +39,14 @@ export default {
       hmacMessage.set(timestampBytes, 0);
       hmacMessage.set(emailBody, timestampBytes.length);
 
+      // This domain's secret; refuse mail for a domain the Worker has none for
+      const secret = env[secretName(domain)] ?? env.HMAC_KEY;
+      if (!secret) {
+        throw new Error(`No signing secret for ${domain}: connect it in MailService`);
+      }
+
       // Import HMAC secret as CryptoKey (treat as UTF-8 string, same as backend)
-      const keyData = new TextEncoder().encode(env.HMAC_KEY);
+      const keyData = new TextEncoder().encode(secret);
       const cryptoKey = await crypto.subtle.importKey(
         'raw',
         keyData,

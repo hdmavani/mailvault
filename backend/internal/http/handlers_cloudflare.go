@@ -116,11 +116,7 @@ func (s *Server) handleConnectCloudflare(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "The inbound URL must be https://<your mail host>"+inboundPath, http.StatusBadRequest)
 		return
 	}
-	worker, err := cloudflare.WorkerName(d.Name)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
+	worker := cloudflare.SharedWorker
 
 	allowTime(w, connectCloudflareTimeout+10*time.Second)
 	runCtx, cancel := context.WithTimeout(ctx, connectCloudflareTimeout)

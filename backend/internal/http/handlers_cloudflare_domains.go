@@ -132,11 +132,7 @@ func (s *Server) handleAddCloudflareDomain(w http.ResponseWriter, r *http.Reques
 	}
 	req.Worker = strings.TrimSpace(req.Worker)
 	if req.Worker == "" {
-		var err error
-		if req.Worker, err = cloudflare.WorkerName(name); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
+		req.Worker = cloudflare.SharedWorker
 	}
 	client, ok := s.savedTokenClient(w, r, req.TokenID)
 	if !ok {

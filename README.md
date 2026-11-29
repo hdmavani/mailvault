@@ -145,7 +145,7 @@ From the command line:
 cd worker
 
 # Configure secrets
-wrangler secret put HMAC_KEY
+wrangler secret put HMAC_KEY_EXAMPLE_COM   # one per domain: HMAC_KEY_ + domain, "-" as "__", "." as "_"
 wrangler secret put INBOUND_API
 
 # Deploy
