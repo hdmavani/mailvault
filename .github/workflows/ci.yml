@@ -84,3 +84,14 @@ jobs:
           node-version: 22
       - name: Syntax check
         run: node --check worker/index.js
+
+  installer:
+    name: Installer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Runs under plain sh (curl ... | sudo sh), so check it as POSIX sh
+      - name: Lint
+        run: |
+          sh -n scripts/install.sh
+          shellcheck -s sh scripts/install.sh

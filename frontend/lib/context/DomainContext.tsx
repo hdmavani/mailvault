@@ -9,6 +9,9 @@ interface DomainContextType {
     isLoading: boolean;
     refreshDomains: () => Promise<void>;
     setCurrentDomain: (domain: Domain | null) => void;
+    // One inbox (address) within the domain, or null for all of them
+    currentInbox: string | null;
+    setCurrentInbox: (address: string | null) => void;
 }
 
 const DomainContext = createContext<DomainContextType | undefined>(undefined);
@@ -17,10 +20,12 @@ export function DomainProvider({ children }: { children: React.ReactNode }) {
     const [domains, setDomains] = useState<Domain[]>([]);
     const [currentDomain, setCurrentDomainState] = useState<Domain | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [currentInbox, setCurrentInbox] = useState<string | null>(null);
 
     // Helper to safely set current domain and persist to localStorage
     const setCurrentDomain = (domain: Domain | null) => {
         setCurrentDomainState(domain);
+        setCurrentInbox(null);
         if (typeof window !== 'undefined') {
             if (domain) {
                 localStorage.setItem('mail_service_current_domain_id', domain.id);
@@ -63,7 +68,7 @@ export function DomainProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     return (
-        <DomainContext.Provider value={{ domains, currentDomain, isLoading, refreshDomains, setCurrentDomain }}>
+        <DomainContext.Provider value={{ domains, currentDomain, isLoading, refreshDomains, setCurrentDomain, currentInbox, setCurrentInbox }}>
             {children}
         </DomainContext.Provider>
     );

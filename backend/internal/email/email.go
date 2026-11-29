@@ -52,9 +52,12 @@ type Filters struct {
 	Viewer   Viewer // Required: whose mail may be returned
 	OwnerID  string // Admins only: narrow the listing to one account's mail
 	DomainID string // Filter by Domain UUID
-	Folder   string // inbox (default), sent, archive or trash
-	Query    string // Search query
-	Unread   bool   // Only messages without the "read" flag
+	// One inbox: mail received at this address, or for sent and drafts,
+	// sent from it. Lowercase.
+	Address string
+	Folder  string // inbox (default), sent, archive or trash
+	Query   string // Search query
+	Unread  bool   // Only messages without the "read" flag
 	// Admins only: just the mail they read themselves, on their own addresses
 	// or ones no one holds, leaving out other accounts' messages
 	Personal bool

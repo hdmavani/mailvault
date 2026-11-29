@@ -103,9 +103,14 @@ jobs:
           pattern: backend-*
           merge-multiple: true
 
+      # Published with every release, so .../releases/latest/download/install.sh
+      # is always the installer that matches the latest version
+      - name: Installer
+        run: cp scripts/install.sh dist/install.sh
+
       - name: Checksums
         working-directory: dist
-        run: sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum *.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS
 
       - name: Create GitHub Release
         env:
@@ -115,5 +120,5 @@ jobs:
           set -euo pipefail
           prerelease=""
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
+          gh release create "$TAG" dist/*.tar.gz dist/install.sh dist/SHA256SUMS \
             --title "$TAG" --generate-notes --verify-tag $prerelease

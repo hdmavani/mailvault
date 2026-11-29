@@ -10,6 +10,7 @@ import (
 
 	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
+	"github.com/hdmavani/mailvault/internal/cftoken"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
@@ -112,6 +113,19 @@ func main() {
 	tokenRepo := apitoken.NewRepository(database)
 	authService := auth.NewService(userRepo, tokenRepo, cfg)
 
+	// Saved Cloudflare tokens, encrypted with cloudflare.token_key. Without
+	// the key, tokens are used once and never saved.
+	var sealer *cftoken.Sealer
+	if cfg.Cloudflare.TokenKey != "" {
+		if sealer, err = cftoken.NewSealer(cfg.Cloudflare.TokenKey); err != nil {
+			log.Error("invalid cloudflare.token_key", "error", err)
+			os.Exit(1)
+		}
+	} else {
+		log.Info("cloudflare.token_key is not set; Cloudflare tokens can be used once but not saved")
+	}
+	cfTokens := cftoken.NewStore(database, sealer)
+
 	// The dashboard, served on the same port as the API
 	web, err := webui.New(cfg.Web.Root)
 	if err != nil {
@@ -123,7 +137,7 @@ func main() {
 	}
 
 	// Create HTTP server
-	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tokenRepo, authService, mailStore, cfIPChecker, hmacVerifier, web)
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
 
 	// Start HTTP server in goroutine
 	serverErr := make(chan error, 1)

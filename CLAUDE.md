@@ -80,7 +80,7 @@ mail-service/
 - Disk before database (DB can be rebuilt from `.eml` files)
 - Nothing in `pkg/` may import `internal/`
 - Keep Workers dumb—no parsing, storage, or business logic
-- Cloudflare setup from the dashboard (`internal/cloudflare`, `POST /api/domains/{id}/cloudflare`, admin and session only): the admin pastes an API token for one run; maild uploads the Worker (`backend/internal/cloudflare/worker.js`, a copy of `worker/index.js` kept identical by a test) with `HMAC_KEY`/`INBOUND_API` as `secret_text` bindings, enables Email Routing and points the catch-all at it. The token is never stored or logged, and only sent to `api.cloudflare.com`. When you change `worker/index.js`, copy it over
+- Cloudflare setup from the dashboard (`internal/cloudflare`, `POST /api/domains/{id}/cloudflare`, admin and session only): the admin pastes an API token for one run; maild uploads the Worker (`backend/internal/cloudflare/worker.js`, a copy of `worker/index.js` kept identical by a test) with `HMAC_KEY`/`INBOUND_API` as `secret_text` bindings, enables Email Routing, points the catch-all at it and moves every enabled address rule to it. The token is never logged and only sent to `api.cloudflare.com`. It is kept only when the admin chooses to save it and `cloudflare.token_key` is set: `internal/cftoken` seals it with AES-256-GCM (row ID as associated data) in `cloudflare_tokens`, and no API response ever contains it (`GET/POST/DELETE /api/cloudflare/tokens`, `GET /api/domains/{id}/cloudflare/token` finds a saved token that can see the domain; all admin and session only). When you change `worker/index.js`, copy it over
 - Multi-domain support from day one
 - Mailbox isolation: an admin assigns addresses to users (`internal/mailbox`). Inbound mail gets `emails.owner_id` from the address that received it ("" when no one holds it). Every email read goes through `email.Viewer`: users see only their own mail, other IDs answer 404; admins (`Viewer.All`) see everything
 - Users send and save drafts only as their own addresses; admins as any address on a configured domain
@@ -92,6 +92,7 @@ mail-service/
 ### Accounts and mailboxes
 
 - Roles: `admin` (manages domains, accounts and addresses; reads all mail) and `user` (reads and sends as their assigned addresses). Status `suspended` blocks sign-in and rejects existing tokens, because the auth middleware reloads the account on every request
+- Inboxes: admins create addresses on a domain (`POST /api/admin/inboxes`), for an account or for no one. A `mailboxes` row with `user_id = ''` is an inbox no one holds: its mail has `owner_id = ''`, so only admins read it, and admins send as it. Assigning it to an account later takes the row over. `GET /api/inboxes` lists the inboxes the caller reads (all of them for admins) with unread counts; `?address=` on `/api/emails` and `/api/emails/unread-count` narrows to one inbox. The sidebar lists them under each domain
 - Assigning an address claims only the mail it received while unassigned (`owner_id = ''`). Removing an address keeps its mail with the previous holder; a deleted account's mail keeps its old owner ID, so only admins see it and a later holder of the address can't claim it
 - There are no plans or quotas (removed in migration 000009)
 - The first admin is created with `cmd/create-admin`; maild logs a warning at startup when no active admin exists
@@ -131,6 +132,7 @@ go test ./internal/inbound/...
 - `.github/workflows/ci.yml` runs on pushes and PRs: gofmt, go vet, go test, frontend typecheck and static export build, Worker syntax check
 - `.github/workflows/release.yml` runs on a `v*.*.*` tag: same checks, builds the dashboard export once, embeds it in static linux/amd64 + arm64 `maild` builds (`SKIP_WEB=1 scripts/build.sh`), and publishes those archives with `SHA256SUMS` as a GitHub Release
 - The dashboard always calls `/api` on its own origin; `npm run dev` proxies `/api` and `/health` to `MAILD_URL` (default `http://localhost:9876`)
+- `scripts/install.sh` is published with each release as `install.sh`: `curl -fsSL .../releases/latest/download/install.sh | sudo sh` installs (user, config, systemd service, first admin) and installs `mailservice-update`, which backs up `mail.db` and the config, upgrades, and rolls back if `/health` fails. It must stay POSIX sh (CI runs shellcheck -s sh)
 - `maild -version` prints the version injected with `-ldflags "-X main.version=..."`
 
 ### Frontend Development

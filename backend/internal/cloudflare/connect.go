@@ -36,13 +36,19 @@ func WorkerName(domain string) (string, error) {
 	return name, nil
 }
 
-// Permissions the setup token needs, as Cloudflare's token editor names them
+// Permissions the setup token needs, as Cloudflare's token editor names them.
+// The Zone ones belong in a policy whose zone resources include the domain;
+// account-level look-alikes (Email Routing Addresses, Email Routing Account
+// Rules) don't cover them.
 const (
-	PermZoneRead     = "Zone › Zone › Read"
-	PermZoneSettings = "Zone › Zone Settings › Edit"
-	PermRoutingRules = "Zone › Email Routing Rules › Edit"
-	PermWorkers      = "Account › Workers Scripts › Edit"
+	PermZoneRead     = "Zone: Read"
+	PermZoneSettings = "Zone Settings: Edit"
+	PermRoutingRules = "Email Routing Rules: Edit"
+	PermWorkers      = "Workers: Edit" // "Workers Scripts" before Cloudflare renamed it
 )
+
+// zonePerms are granted per zone, in a policy whose resources include the domain
+var zonePerms = map[string]bool{PermZoneRead: true, PermZoneSettings: true, PermRoutingRules: true}
 
 // Step is the outcome of one setup step
 type Step struct {
@@ -60,13 +66,14 @@ type Setup struct {
 }
 
 // Connect sets up Cloudflare for one domain: find its zone, upload the
-// Worker with its secrets, turn on Email Routing and send the catch-all to
-// the Worker. Each step is safe to repeat. It stops at the first failure and
+// Worker with its secrets, turn on Email Routing, send the catch-all to the
+// Worker, and point every enabled address rule at it too, so no address
+// bypasses MailService. Each step is safe to repeat. It stops at the first failure and
 // returns the steps it ran.
 func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 	var steps []Step
 	fail := func(id, title string, err error, perm string) ([]Step, bool) {
-		steps = append(steps, Step{ID: id, Title: title, Detail: explain(err, perm)})
+		steps = append(steps, Step{ID: id, Title: title, Detail: explain(err, perm, s.Domain)})
 		return steps, false
 	}
 	pass := func(id, title, detail string) {
@@ -119,7 +126,7 @@ func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 		}
 		if !settings.Enabled {
 			return fail("routing", routingTitle, fmt.Errorf(
-				"Cloudflare reports Email Routing as %q. Open Email › Email Routing for %s in Cloudflare to fix its DNS records (often MX records from a previous provider), then run this again",
+				"Cloudflare reports Email Routing as %q. Open Compute › Email Service › Email Routing for %s in Cloudflare to fix its DNS records (often MX records from a previous provider), then run this again",
 				settings.Status, zone.Name), "")
 		}
 		pass("routing", routingTitle, "Turned on; Cloudflare added its MX and SPF records")
@@ -133,17 +140,89 @@ func Connect(ctx context.Context, c *Client, s Setup) ([]Step, bool) {
 	}
 	if sendsTo(current, worker) {
 		pass("catch_all", ruleTitle, "Already sends to "+worker)
-		return steps, true
+	} else {
+		if err := c.SendCatchAllToWorker(ctx, zone.ID, worker); err != nil {
+			return fail("catch_all", ruleTitle, err, PermRoutingRules)
+		}
+		detail = "Catch-all now sends to " + worker
+		if prev := describe(current); prev != "" {
+			detail += " (it used to " + prev + ")"
+		}
+		pass("catch_all", ruleTitle, detail)
 	}
-	if err := c.SendCatchAllToWorker(ctx, zone.ID, worker); err != nil {
-		return fail("catch_all", ruleTitle, err, PermRoutingRules)
+
+	// 5. Address rules. Cloudflare checks them before the catch-all, so one
+	// that forwards or drops an address would take that mail elsewhere.
+	const rulesTitle = "Send every address rule to the Worker"
+	rules, err := c.RoutingRules(ctx, zone.ID)
+	if err != nil && !isNotFound(err) {
+		return fail("rules", rulesTitle, err, PermRoutingRules)
 	}
-	detail = "Catch-all now sends to " + worker
-	if prev := describe(current); prev != "" {
-		detail += " (it used to " + prev + ")"
+	var moved, disabled []string
+	for _, r := range rules {
+		if isCatchAllRule(r) || ruleSendsTo(r, worker) {
+			continue
+		}
+		if !r.Enabled {
+			// Not routing anything now; leave it as the operator set it
+			disabled = append(disabled, ruleAddress(r))
+			continue
+		}
+		prev := describeActions(r.Actions)
+		r.Actions = []RuleAction{{Type: "worker", Value: []string{worker}}}
+		if err := c.UpdateRule(ctx, zone.ID, r); err != nil {
+			if len(moved) > 0 {
+				err = fmt.Errorf("%w (already moved: %s)", err, strings.Join(moved, "; "))
+			}
+			return fail("rules", rulesTitle, err, PermRoutingRules)
+		}
+		moved = append(moved, ruleAddress(r)+" (used to "+prev+")")
 	}
-	pass("catch_all", ruleTitle, detail)
+	switch {
+	case len(moved) == 0:
+		detail = "No address rule sends mail elsewhere; every address goes to " + worker
+	default:
+		detail = fmt.Sprintf("Now sends to %s: %s", worker, strings.Join(moved, "; "))
+	}
+	if len(disabled) > 0 {
+		detail += fmt.Sprintf(". Left %d disabled rule(s) as they are (%s); if you turn one on, it takes that address away from MailService",
+			len(disabled), strings.Join(disabled, ", "))
+	}
+	pass("rules", rulesTitle, detail)
 	return steps, true
+}
+
+// isCatchAllRule reports whether r is the catch-all, which step 4 handles
+func isCatchAllRule(r Rule) bool {
+	for _, m := range r.Matchers {
+		if m.Type == "all" {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleSendsTo reports whether r hands mail to worker and nothing else
+func ruleSendsTo(r Rule, worker string) bool {
+	return len(r.Actions) == 1 && r.Actions[0].Type == "worker" &&
+		len(r.Actions[0].Value) == 1 && r.Actions[0].Value[0] == worker
+}
+
+// ruleAddress names the address a rule matches, for the record
+func ruleAddress(r Rule) string {
+	var addrs []string
+	for _, m := range r.Matchers {
+		if m.Value != "" {
+			addrs = append(addrs, m.Value)
+		}
+	}
+	if len(addrs) == 0 {
+		if r.Name != "" {
+			return r.Name
+		}
+		return "rule " + r.RuleID()
+	}
+	return strings.Join(addrs, ", ")
 }
 
 // sendsTo reports whether rule is enabled and hands mail to worker
@@ -157,10 +236,18 @@ func sendsTo(rule *CatchAll, worker string) bool {
 
 // describe says what an enabled catch-all rule did, for the record
 func describe(rule *CatchAll) string {
-	if rule == nil || !rule.Enabled || len(rule.Actions) == 0 {
+	if rule == nil || !rule.Enabled {
 		return ""
 	}
-	a := rule.Actions[0]
+	return describeActions(rule.Actions)
+}
+
+// describeActions says what a rule's actions did, for the record
+func describeActions(actions []RuleAction) string {
+	if len(actions) == 0 {
+		return "do nothing"
+	}
+	a := actions[0]
 	switch a.Type {
 	case "forward":
 		return "forward to " + strings.Join(a.Value, ", ")
@@ -178,11 +265,15 @@ func isNotFound(err error) bool {
 }
 
 // explain turns err into a message for the operator, naming the permission
-// the token lacks when Cloudflare refused it
-func explain(err error, perm string) string {
+// the token lacks when Cloudflare refused it, and where it has to be granted
+func explain(err error, perm, domain string) string {
 	msg := err.Error()
-	if perm != "" && IsDenied(err) {
-		msg += ". Check that the token has " + perm + " for this domain or account"
+	if perm == "" || !IsDenied(err) {
+		return msg
 	}
-	return msg
+	if zonePerms[perm] {
+		return msg + ". The token needs " + perm + " in a zone policy whose resources include " + domain +
+			" (account permissions such as Email Routing Addresses don't cover it)"
+	}
+	return msg + ". The token needs " + perm + " in an account policy for the account that holds " + domain
 }

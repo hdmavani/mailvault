@@ -81,6 +81,7 @@ func (s *Server) handleListEmails(w http.ResponseWriter, r *http.Request) {
 		Viewer:   viewerFor(u),
 		OwnerID:  r.URL.Query().Get("owner"), // admins: one account's mail
 		DomainID: domain,
+		Address:  strings.ToLower(strings.TrimSpace(r.URL.Query().Get("address"))),
 		Folder:   folder,
 		Query:    query,
 		Unread:   r.URL.Query().Get("unread") == "1" || r.URL.Query().Get("unread") == "true",
@@ -248,12 +249,15 @@ func (s *Server) handleUnreadCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	address := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("address")))
 	n, err := s.emailRepo.CountUnread(ctx, email.Filters{
 		Viewer:   viewerFor(u),
 		OwnerID:  r.URL.Query().Get("owner"),
 		DomainID: r.URL.Query().Get("domain"),
+		Address:  address,
 		Folder:   email.FolderInbox,
-		Personal: true,
+		// One inbox counts all of its mail; otherwise admins count their own
+		Personal: address == "",
 	})
 	if err != nil {
 		s.logger.ErrorContext(ctx, "failed to count unread emails", "error", err)

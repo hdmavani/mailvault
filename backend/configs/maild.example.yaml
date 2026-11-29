@@ -74,6 +74,14 @@ auth:
 # web:
 #   root: "/opt/mailservice/web-export"
 
+# Cloudflare. token_key encrypts the Cloudflare API tokens admins save for
+# setting up domains (AES-256-GCM; 64 hex characters: openssl rand -hex 32).
+# Without it, a token is used once and never saved. Changing it makes saved
+# tokens unreadable (delete and add them again). install.sh sets it for you.
+# Env: MAIL_CLOUDFLARE_TOKEN_KEY.
+# cloudflare:
+#   token_key: ""
+
 # Logger Configuration
 logger:
   level: "INFO"  # Options: DEBUG, INFO, WARN, ERROR

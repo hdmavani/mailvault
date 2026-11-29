@@ -21,7 +21,24 @@ its users can still mail each other, and messages to outside addresses are refus
 
 ## 🚀 Deploy
 
-Download a build from **[Releases](https://github.com/hdmavani/mailvault/releases)**
+On a Linux server with systemd, install with one command:
+
+```bash
+curl -fsSL https://github.com/hdmavani/mailvault/releases/latest/download/install.sh | sudo sh
+```
+
+It downloads the latest release, checks its checksum, creates the `mailservice` user, a config with
+a new signing secret and the `maild` service, starts it and prints the first admin's password once.
+Then put nginx and TLS in front (DEPLOY.md Step 5) and add your domain in the dashboard.
+
+Upgrade later with one command. It backs up the database and config first and goes back to the
+previous version if the new one doesn't start:
+
+```bash
+sudo mailservice-update
+```
+
+To set it up by hand instead, download a build from **[Releases](https://github.com/hdmavani/mailvault/releases)**
 (one static `maild` for linux amd64/arm64 that serves the API and the dashboard on one port) and follow
 **[docs/DEPLOY.md](./docs/DEPLOY.md)**: install, upgrade and rollback, written so a person or an
 AI agent can run it step by step.
@@ -116,7 +133,7 @@ Each account is given one or more addresses (`alice@example.com`, `sales@example
 ### Cloudflare Worker
 The dashboard walks through this for each domain (**Settings → Domains → Setup guide**): DNS records, the worker script, its two secrets and the routing rule. Each domain has its own signing secret, so each gets its own worker.
 
-**Connect automatically:** on the same page an admin can paste a Cloudflare API token (Zone › Zone › Read, Zone › Zone Settings › Edit, Zone › Email Routing Rules › Edit, Account › Workers Scripts › Edit). maild then deploys the Worker with the domain's secrets, turns on Email Routing and points the catch-all at the Worker. The token is used for that one request and never stored, so a compromised server holds no Cloudflare credentials.
+**Connect automatically:** on the same page an admin follows a link that opens Cloudflare's Create Token form already filled in (an account policy with Workers: Edit, and a zone policy for the domain with Zone: Read, Zone Settings: Edit and Email Routing Rules: Edit), creates the token and pastes it back. maild then deploys the Worker with the domain's secrets, turns on Email Routing and points the catch-all and every enabled address rule at the Worker, so no address bypasses MailService. By default the token is used for that one request and not kept. With `cloudflare.token_key` set (the installer sets it), the admin can save the token, encrypted, so other domains in the same Cloudflare account connect in one click; the dashboard offers a saved token when one can see the domain, and otherwise asks for a new one. A saved token is a standing credential on the server: keep its zones and permissions narrow, give it an expiry, and delete it under Settings → Domains when it's no longer needed.
 
 From the command line:
 ```bash

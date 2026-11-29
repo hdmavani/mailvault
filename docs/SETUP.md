@@ -126,18 +126,23 @@ Note the worker URL (e.g., `your-worker.workers.dev`).
 
 ### 1. Enable Email Routing
 
-1. Go to Cloudflare Dashboard → Your Domain → Email
-2. Click "Get Started" on Email Routing
-3. Add an MX record (Cloudflare does this automatically)
+1. In the Cloudflare dashboard, go to **Compute → Email Service → Email Routing**
+2. Select **Onboard Domain**, pick your domain and select **Done**
+3. Cloudflare adds and locks the MX, SPF and DKIM records. If it stops with error 2008, delete the
+   old provider's MX records under **DNS → Records** and onboard again
 
-### 2. Create Email Route
+### 2. Route the domain's mail to the Worker
 
-1. Click "Routes" tab
-2. Click "Create Address"
-3. **Destination address**: `catch-all` or specific addresses like `hello@yourdomain.com`
-4. **Action**: Choose "Send to a Worker"
-5. **Worker**: Select the worker you just deployed
-6. Click "Save"
+1. In **Email Routing**, select your domain and open **Routing Rules**
+2. Turn on the **Catch-all rule** so it shows as **Active**
+3. **Action**: **Send to a Worker**, and select the worker you just deployed
+4. Select **Save**
+
+To take only some addresses, use **Create routing rule** for each one with the same action. Or add
+`addresses = ["*@yourdomain.com"]` to `wrangler.toml` and `wrangler deploy` sets the catch-all for you.
+
+The dashboard's **Settings → Domains → Setup guide → Connect automatically** does all of Part 5
+and the worker deploy with one Cloudflare API token.
 
 ## Part 6: Run the Backend
 
@@ -291,7 +296,7 @@ wrangler secret put INBOUND_API
 
 ### Email Not Received
 
-1. **Check Cloudflare Email Routing**: Dashboard → Email → Activity Log
+1. **Check Cloudflare Email Routing**: Dashboard → Compute → Email Service → Email Routing → your domain
 2. **Check Worker Logs**: `wrangler tail` in the `worker/` directory
 3. **Check Backend Logs**: `journalctl -u maild -f`
 4. **Verify HMAC Secret**: Must match exactly between worker and backend

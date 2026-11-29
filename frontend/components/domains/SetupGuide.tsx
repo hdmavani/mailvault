@@ -14,28 +14,41 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { useAuth } from "@/lib/context/AuthContext";
 import { CloudflareConnect } from "@/components/domains/CloudflareConnect";
 
-const WORKER_NAME = "mailservice-inbound";
+// One Worker per domain, because each holds one domain's signing secret. The
+// same name Connect automatically uses, so both paths end in the same place.
+function workerName(domain: string) {
+    return `mailservice-inbound-${domain.toLowerCase().replace(/\./g, "-")}`;
+}
 
-const WRANGLER_TOML = `name = "${WORKER_NAME}"
+// addresses makes Wrangler set the domain's catch-all to this Worker on deploy
+// (Wrangler 4.113 or later), which is step 5 done for you
+function wranglerToml(domain: string) {
+    return `name = "${workerName(domain)}"
 main = "index.js"
-compatibility_date = "2025-01-01"`;
+compatibility_date = "2025-01-01"
+addresses = ["*@${domain}"]`;
+}
 
 const CLI_COMMANDS = `npx wrangler login
 npx wrangler deploy
 npx wrangler secret put HMAC_KEY      # paste the signing secret from step 4
 npx wrangler secret put INBOUND_API   # paste the inbound URL from step 4`;
 
+// Deep links into the Cloudflare dashboard; they survive menu renames better
+// than written paths do
 const LINKS = {
     dashboard: "https://dash.cloudflare.com/",
-    routingDocs: "https://developers.cloudflare.com/email-routing/get-started/enable-email-routing/",
-    workerDocs: "https://developers.cloudflare.com/email-routing/email-workers/",
+    emailRouting: "https://dash.cloudflare.com/?to=/:account/email-service/routing",
+    workers: "https://dash.cloudflare.com/?to=/:account/workers-and-pages",
+    routingDocs: "https://developers.cloudflare.com/email-service/get-started/route-emails/",
+    workerDocs: "https://developers.cloudflare.com/email-service/api/route-emails/email-handler/",
 };
 
 function Code({ children }: { children: React.ReactNode }) {
     return <code className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground">{children}</code>;
 }
 
-// A location in the Cloudflare dashboard, e.g. Email › Email Routing
+// A location in the Cloudflare dashboard, e.g. Compute › Email Service
 function Where({ path }: { path: string[] }) {
     return <span className="font-medium text-foreground">{path.join(" › ")}</span>;
 }
@@ -70,7 +83,7 @@ const problems: { signal: string; fix: (domain: string) => React.ReactNode }[] =
     { signal: "400 Mailbox does not belong to domain", fix: () => <>The worker forwarded an address on another domain. Give each domain its own routing rule.</> },
     { signal: "507 Insufficient Storage", fix: () => <>This account is past its storage limit. See Settings › Account.</> },
     { signal: "413 Email too large", fix: () => <>The message is larger than this server accepts.</> },
-    { signal: "Senders get “address not found”", fix: () => <>No routing rule matched. Turn on the catch-all from step 5.</> },
+    { signal: "Senders get “Address does not exist”", fix: () => <>No routing rule matched. Turn on the catch-all from step 5.</> },
     { signal: "Timeouts or 5xx errors", fix: () => <>INBOUND_API must be exactly the URL from step 4, reachable over HTTPS.</> },
 ];
 
@@ -84,6 +97,7 @@ export function SetupGuide({ script }: { script: string | null }) {
     const [method, setMethod] = useState<"dashboard" | "cli">("dashboard");
 
     const domain = domains.find((d) => d.id === params.get("domain")) ?? domains[0];
+    const worker = domain ? workerName(domain.name) : "";
     // maild serves this page, so its origin is where the Worker posts mail
     const apiBase = typeof window !== "undefined" ? window.location.origin : "";
     const inboundUrl = `${apiBase}/api/inbound/email`;
@@ -155,8 +169,10 @@ export function SetupGuide({ script }: { script: string | null }) {
 
                 <Step n={2} title="Turn on Email Routing">
                     <p>
-                        Open <Code>{domain.name}</Code> in Cloudflare, go to <Where path={["Email", "Email Routing"]} />, and
-                        choose <span className="font-medium text-foreground">Enable Email Routing</span>. Let Cloudflare add its DNS records:
+                        Open <External href={LINKS.emailRouting}>Email Routing</External> (in Cloudflare it&apos;s under{" "}
+                        <Where path={["Compute", "Email Service", "Email Routing"]} />), choose{" "}
+                        <span className="font-medium text-foreground">Onboard Domain</span>, pick <Code>{domain.name}</Code> and
+                        select <span className="font-medium text-foreground">Done</span>. Cloudflare adds and locks these DNS records:
                     </p>
                     <div className="overflow-x-auto rounded-lg border">
                         <table className="w-full text-left font-mono text-xs">
@@ -180,13 +196,19 @@ export function SetupGuide({ script }: { script: string | null }) {
                                     <td className="px-3 py-2">{domain.name}</td>
                                     <td className="px-3 py-2">v=spf1 include:_spf.mx.cloudflare.net ~all</td>
                                 </tr>
+                                <tr className="border-t">
+                                    <td className="px-3 py-2">TXT</td>
+                                    <td className="px-3 py-2">cf2024-1._domainkey.{domain.name}</td>
+                                    <td className="px-3 py-2">v=DKIM1; … (generated by Cloudflare)</td>
+                                </tr>
                             </tbody>
                         </table>
                     </div>
                     <p>
-                        If Cloudflare offers to delete MX records from a previous mail provider, accept: mail can only be
-                        delivered to one place. If you also send from this domain, keep a single SPF record and add your
-                        sending provider&apos;s include to it.
+                        If onboarding stops with error 2008 (&ldquo;Non-Cloudflare MX records exist&rdquo;), delete the old
+                        provider&apos;s MX records under <Where path={["DNS", "Records"]} /> and onboard again straight away:
+                        mail can only be delivered to one place. If you already have an SPF record, add{" "}
+                        <Code>include:_spf.mx.cloudflare.net</Code> to it rather than adding a second one.
                     </p>
                 </Step>
 
@@ -208,9 +230,11 @@ export function SetupGuide({ script }: { script: string | null }) {
 
                     {method === "dashboard" ? (
                         <p>
-                            Go to <Where path={["Email", "Email Routing", "Email Workers"]} />, choose <span className="font-medium text-foreground">Create</span>,
-                            then <span className="font-medium text-foreground">Create my own</span>. Name it <Code>{WORKER_NAME}</Code>,
-                            replace the starter code with the script below, and deploy it.
+                            Open <External href={LINKS.workers}>Workers &amp; Pages</External>, choose{" "}
+                            <span className="font-medium text-foreground">Create</span>, start from the{" "}
+                            <span className="font-medium text-foreground">Hello world</span> template, name it <Code>{worker}</Code> and
+                            deploy. Then choose <span className="font-medium text-foreground">Edit code</span>, replace the code with the
+                            script below, and deploy again.
                         </p>
                     ) : (
                         <>
@@ -218,7 +242,7 @@ export function SetupGuide({ script }: { script: string | null }) {
                                 With Node.js installed, save the script below as <Code>index.js</Code> next to this <Code>wrangler.toml</Code> in
                                 a new folder, then run these commands there:
                             </p>
-                            <CodeBlock code={WRANGLER_TOML} filename="wrangler.toml" />
+                            <CodeBlock code={wranglerToml(domain.name)} filename="wrangler.toml" />
                             <CodeBlock code={CLI_COMMANDS} title="Terminal" />
                         </>
                     )}
@@ -234,7 +258,7 @@ export function SetupGuide({ script }: { script: string | null }) {
                 <Step n={4} title="Give the worker its two secrets" id="secrets">
                     <p>
                         {method === "dashboard" ? (
-                            <>Open <Where path={["Workers & Pages", WORKER_NAME, "Settings", "Variables and Secrets"]} />, add both of these as type <span className="font-medium text-foreground">Secret</span>, and deploy.</>
+                            <>Open <Where path={["Workers & Pages", worker, "Settings", "Variables and Secrets"]} />, choose <span className="font-medium text-foreground">Add</span>, add both of these with type <span className="font-medium text-foreground">Secret</span>, and deploy.</>
                         ) : (
                             <>The <Code>wrangler secret put</Code> commands from step 3 ask for these values.</>
                         )}
@@ -246,19 +270,35 @@ export function SetupGuide({ script }: { script: string | null }) {
                         <CopyField value={inboundUrl} />
                     </div>
                     <p>
-                        A worker holds one HMAC_KEY and each domain has its own secret, so use one worker per domain (for
-                        example <Code>{`${WORKER_NAME}-${domain.name.replace(/\./g, "-")}`}</Code>). If you rotate this
+                        A worker holds one HMAC_KEY and each domain has its own secret, so each domain gets its own
+                        worker, named after the domain as above. If you rotate this
                         domain&apos;s secret, update HMAC_KEY straight away, because mail is refused until you do.
                     </p>
                 </Step>
 
                 <Step n={5} title="Send the domain's mail to the worker">
+                    {method === "cli" ? (
+                        <p>
+                            Already done: the <Code>addresses</Code> line in <Code>wrangler.toml</Code> made{" "}
+                            <Code>wrangler deploy</Code> point the catch-all at <Code>{worker}</Code>. To check, open the domain in{" "}
+                            <External href={LINKS.emailRouting}>Email Routing</External> and look under{" "}
+                            <span className="font-medium text-foreground">Routing Rules</span>.
+                        </p>
+                    ) : (
+                        <p>
+                            In <External href={LINKS.emailRouting}>Email Routing</External>, select <Code>{domain.name}</Code> and
+                            open <span className="font-medium text-foreground">Routing Rules</span>. Turn on the{" "}
+                            <span className="font-medium text-foreground">Catch-all rule</span> so it shows as Active, set the action
+                            to <span className="font-medium text-foreground">Send to a Worker</span>, choose <Code>{worker}</Code> and
+                            save. Every address at <Code>{domain.name}</Code> now arrives here.
+                        </p>
+                    )}
                     <p>
-                        Go to <Where path={["Email", "Email Routing", "Routing rules"]} />. Edit <span className="font-medium text-foreground">Catch-all address</span>,
-                        set the action to <span className="font-medium text-foreground">Send to a Worker</span>, choose <Code>{WORKER_NAME}</Code>,
-                        save, and make sure it&apos;s enabled. Every address at <Code>{domain.name}</Code> now arrives here.
+                        Cloudflare checks address rules before the catch-all, so if <Code>{domain.name}</Code> already has rules
+                        that forward an address somewhere else, edit each one to <span className="font-medium text-foreground">Send to a Worker</span>{" "}
+                        → <Code>{worker}</Code> too, or that address&apos;s mail never arrives here. Connect automatically does this
+                        for every enabled rule.
                     </p>
-                    <p>To take only some addresses, add them under Custom addresses with the same action instead.</p>
                 </Step>
 
                 <Step n={6} title="Send a test email">
@@ -309,7 +349,7 @@ export function SetupGuide({ script }: { script: string | null }) {
             <section className="space-y-3 border-t pt-8">
                 <h3 className="text-sm font-medium">If mail doesn&apos;t arrive</h3>
                 <p className="text-[13px] text-muted-foreground">
-                    Check the worker&apos;s logs in <Where path={["Workers & Pages", WORKER_NAME, "Logs"]} /> (or
+                    Check the worker&apos;s logs in <Where path={["Workers & Pages", worker, "Logs"]} /> (or
                     run <Code>npx wrangler tail</Code>). They show what this service answered:
                 </p>
                 <dl className="divide-y rounded-lg border text-[13px]">
@@ -321,8 +361,8 @@ export function SetupGuide({ script }: { script: string | null }) {
                     ))}
                 </dl>
                 <p className="text-[13px] text-muted-foreground">
-                    Cloudflare docs: <External href={LINKS.routingDocs}>Email Routing</External> and{" "}
-                    <External href={LINKS.workerDocs}>Email Workers</External>
+                    Cloudflare docs: <External href={LINKS.routingDocs}>Route emails</External> and{" "}
+                    <External href={LINKS.workerDocs}>Email handler for Workers</External>
                 </p>
             </section>
         </div>

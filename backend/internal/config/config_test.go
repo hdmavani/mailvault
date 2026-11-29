@@ -57,3 +57,28 @@ func TestExampleConfig(t *testing.T) {
 		t.Fatalf("placeholder overridden by MAIL_JWT_SECRET: %v", err)
 	}
 }
+
+func TestCloudflareTokenKey(t *testing.T) {
+	valid := func(key string) error {
+		c := &Config{
+			Server:     ServerConfig{Port: 9876},
+			Storage:    StorageConfig{Root: "/tmp/m"},
+			Database:   DatabaseConfig{DSN: "file:x"},
+			Security:   SecurityConfig{CloudflareIPs: []string{"192.0.2.0/24"}},
+			Auth:       AuthConfig{JWTSecret: "s"},
+			Cloudflare: CloudflareConfig{TokenKey: key},
+		}
+		return c.Validate()
+	}
+	if err := valid(""); err != nil {
+		t.Errorf("no key: %v", err)
+	}
+	if err := valid(strings.Repeat("ab", 32)); err != nil {
+		t.Errorf("good key: %v", err)
+	}
+	for _, bad := range []string{"CHANGE_ME", strings.Repeat("ab", 16), strings.Repeat("zz", 32)} {
+		if valid(bad) == nil {
+			t.Errorf("key %q accepted", bad)
+		}
+	}
+}

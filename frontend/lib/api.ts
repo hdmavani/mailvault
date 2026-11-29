@@ -31,6 +31,7 @@ export interface EmailFilters {
   folder?: Folder;
   domain?: string;
   owner?: string; // admins: one account's mail
+  address?: string; // one inbox
   q?: string;
   unread?: boolean; // only messages not yet read
   limit?: number;
@@ -150,7 +151,7 @@ export function mcpEndpoint(): string {
 
 // The outcome of one Cloudflare setup step
 export interface CloudflareStep {
-  id: "zone" | "worker" | "routing" | "catch_all";
+  id: "zone" | "worker" | "routing" | "catch_all" | "rules";
   title: string;
   ok: boolean;
   detail: string;
@@ -160,7 +161,38 @@ export interface CloudflareConnectResult {
   ok: boolean;
   worker: string;
   steps: CloudflareStep[];
+  saved?: SavedCloudflareToken;
+  save_error?: string;
 }
+
+// A Cloudflare API token an admin saved; the token itself never leaves maild
+export interface SavedCloudflareToken {
+  id: string;
+  label: string;
+  hint: string;
+  created_by: string;
+  created_at: string;
+  last_used_at?: string;
+}
+
+// One address's mailbox. user_id "" means no account holds it: admins manage it.
+export interface Inbox {
+  address: string;
+  domain: string;
+  user_id: string;
+  username?: string;
+  unread: number;
+}
+
+export interface SavedCloudflareTokens {
+  // false until cloudflare.token_key is set in maild.yaml
+  enabled: boolean;
+  tokens: SavedCloudflareToken[];
+}
+
+export type CloudflareConnectInput =
+  | { api_token: string; inbound_url: string; save?: boolean; label?: string }
+  | { token_id: string; inbound_url: string };
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -238,6 +270,7 @@ export const MailServiceAPI = {
     if (filters.folder) params.set("folder", filters.folder);
     if (filters.domain) params.set("domain", filters.domain);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.address) params.set("address", filters.address);
     if (filters.q) params.set("q", filters.q);
     if (filters.unread) params.set("unread", "1");
     if (filters.limit) params.set("limit", String(filters.limit));
@@ -272,10 +305,11 @@ export const MailServiceAPI = {
   /**
    * Inbox messages not yet read, scoped like the inbox listing
    */
-  unreadCount(filters: { domain?: string; owner?: string } = {}) {
+  unreadCount(filters: { domain?: string; owner?: string; address?: string } = {}) {
     const params = new URLSearchParams();
     if (filters.domain) params.set("domain", filters.domain);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.address) params.set("address", filters.address);
     const qs = params.toString();
     return json<{ inbox: number }>(`/api/emails/unread-count${qs ? `?${qs}` : ""}`).then((r) => r.inbox);
   },
@@ -306,13 +340,25 @@ export const MailServiceAPI = {
     json<Domain>(`/api/domains/${id}`, { method: "PUT", json: updates }),
   deleteDomain: (id: string) => done(`/api/domains/${id}`, { method: "DELETE" }),
   // One-time Cloudflare setup; the token is used for this request and not kept
-  connectCloudflare: (id: string, input: { api_token: string; inbound_url: string }) =>
+  connectCloudflare: (id: string, input: CloudflareConnectInput) =>
     json<CloudflareConnectResult>(`/api/domains/${id}/cloudflare`, { method: "POST", json: input }),
+  // Inboxes the account reads; admins get every address
+  listInboxes: () => json<Inbox[]>("/api/inboxes"),
+  // The saved token whose Cloudflare account holds the domain, if any
+  matchCloudflareToken: (id: string) =>
+    json<{ token: SavedCloudflareToken | null }>(`/api/domains/${id}/cloudflare/token`),
+  listCloudflareTokens: () => json<SavedCloudflareTokens>("/api/cloudflare/tokens"),
+  saveCloudflareToken: (input: { label: string; api_token: string }) =>
+    json<SavedCloudflareToken>("/api/cloudflare/tokens", { method: "POST", json: input }),
+  deleteCloudflareToken: (id: string) => done(`/api/cloudflare/tokens/${id}`, { method: "DELETE" }),
 };
 
 // Operator-only endpoints; the backend answers 403 for everyone else
 export const AdminAPI = {
   listUsers: () => json<AdminUser[]>("/api/admin/users"),
+  // A new address; without user_id no one holds it and admins manage it
+  createInbox: (input: { address: string; user_id?: string }) =>
+    json<Inbox>("/api/admin/inboxes", { method: "POST", json: input }),
   createUser: (input: NewUserInput) => json<AdminUser>("/api/admin/users", { method: "POST", json: input }),
   updateUser: (id: string, update: UserUpdate) => json<AdminUser>(`/api/admin/users/${id}`, { method: "PATCH", json: update }),
   resetPassword: (id: string, password: string) => done(`/api/admin/users/${id}/password`, { method: "POST", json: { password } }),

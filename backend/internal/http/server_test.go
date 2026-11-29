@@ -24,6 +24,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
+	"github.com/hdmavani/mailvault/internal/cftoken"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
@@ -77,7 +78,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	srv := New(cfg, logger.New("ERROR"),
 		email.NewRepository(database.DB), users, domain.NewRepository(database),
 		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database),
-		tokens, auth.NewService(users, tokens, cfg),
+		tokens, cftoken.NewStore(database, testSealer(t)), auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 
 	return &testEnv{t: t, handler: srv.Routes(), users: users, mailRoot: cfg.Storage.Root}

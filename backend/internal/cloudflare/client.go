@@ -1,7 +1,7 @@
 // Package cloudflare sets up a domain's inbound mail path in Cloudflare: the
 // Email Worker, Email Routing and the catch-all rule. It calls the Cloudflare
-// API with a token the operator supplies for one setup run; the token is
-// never stored or logged.
+// API with a token the operator supplies; this package never stores or logs
+// it (internal/cftoken keeps the ones an admin chooses to save, encrypted).
 package cloudflare
 
 import (
@@ -282,4 +282,69 @@ func (c *Client) SendCatchAllToWorker(ctx context.Context, zoneID, worker string
 		"actions":  []RuleAction{{Type: "worker", Value: []string{worker}}},
 	}
 	return c.doJSON(ctx, http.MethodPut, "/zones/"+url.PathEscape(zoneID)+"/email/routing/rules/catch_all", body, nil)
+}
+
+// RuleMatcher selects the messages a routing rule applies to
+type RuleMatcher struct {
+	Type  string `json:"type"`            // "literal" for one address, "all" for the catch-all
+	Field string `json:"field,omitempty"` // "to"
+	Value string `json:"value,omitempty"` // the address, for a literal matcher
+}
+
+// Rule is one of a zone's routing rules
+type Rule struct {
+	ID       string        `json:"id,omitempty"`
+	Tag      string        `json:"tag,omitempty"` // older name for the ID
+	Name     string        `json:"name,omitempty"`
+	Enabled  bool          `json:"enabled"`
+	Priority int           `json:"priority"`
+	Matchers []RuleMatcher `json:"matchers"`
+	Actions  []RuleAction  `json:"actions"`
+}
+
+// RuleID is the identifier to update the rule by
+func (r Rule) RuleID() string {
+	if r.ID != "" {
+		return r.ID
+	}
+	return r.Tag
+}
+
+// rulesPerPage is the page size for listing rules; a zone holds at most 200
+const rulesPerPage = 50
+
+// RoutingRules lists the zone's routing rules
+func (c *Client) RoutingRules(ctx context.Context, zoneID string) ([]Rule, error) {
+	var all []Rule
+	for page := 1; page <= 10; page++ {
+		var rules []Rule
+		path := fmt.Sprintf("/zones/%s/email/routing/rules?page=%d&per_page=%d", url.PathEscape(zoneID), page, rulesPerPage)
+		if err := c.doJSON(ctx, http.MethodGet, path, nil, &rules); err != nil {
+			return nil, err
+		}
+		all = append(all, rules...)
+		if len(rules) < rulesPerPage {
+			break
+		}
+	}
+	return all, nil
+}
+
+// UpdateRule replaces a routing rule with r, keeping its ID
+func (c *Client) UpdateRule(ctx context.Context, zoneID string, r Rule) error {
+	body := map[string]any{
+		"name":     r.Name,
+		"enabled":  r.Enabled,
+		"priority": r.Priority,
+		"matchers": r.Matchers,
+		"actions":  r.Actions,
+	}
+	return c.doJSON(ctx, http.MethodPut, "/zones/"+url.PathEscape(zoneID)+"/email/routing/rules/"+url.PathEscape(r.RuleID()), body, nil)
+}
+
+// CheckToken confirms Cloudflare accepts the token by listing one zone. A
+// token that can't list zones couldn't set up a domain either.
+func (c *Client) CheckToken(ctx context.Context) error {
+	var zones []json.RawMessage
+	return c.doJSON(ctx, http.MethodGet, "/zones?per_page=1", nil, &zones)
 }

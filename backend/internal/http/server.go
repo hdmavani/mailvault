@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/hdmavani/mailvault/internal/apitoken"
 	"github.com/hdmavani/mailvault/internal/auth"
+	"github.com/hdmavani/mailvault/internal/cftoken"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
@@ -35,6 +36,7 @@ type Server struct {
 	mailboxRepo  *mailbox.Repository
 	templateRepo *templates.Repository
 	tokenRepo    *apitoken.Repository
+	cfTokens     *cftoken.Store // saved Cloudflare tokens, encrypted
 	authService  *auth.Service
 	mailStore    *mailstore.Store
 	cfIPChecker  *security.CloudflareIPChecker
@@ -57,6 +59,7 @@ func New(
 	mailboxRepo *mailbox.Repository,
 	templateRepo *templates.Repository,
 	tokenRepo *apitoken.Repository,
+	cfTokens *cftoken.Store,
 	authService *auth.Service,
 	mailStore *mailstore.Store,
 	cfIPChecker *security.CloudflareIPChecker,
@@ -73,6 +76,7 @@ func New(
 		mailboxRepo:  mailboxRepo,
 		templateRepo: templateRepo,
 		tokenRepo:    tokenRepo,
+		cfTokens:     cfTokens,
 		authService:  authService,
 		mailStore:    mailStore,
 		cfIPChecker:  cfIPChecker,
@@ -143,6 +147,8 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/api/me", s.handleGetMe)
 			r.Get("/api/emails", s.handleListEmails)
 			r.Get("/api/emails/unread-count", s.handleUnreadCount)
+			// Inboxes the account reads (every address, for admins)
+			r.Get("/api/inboxes", s.handleListInboxes)
 			r.Get("/api/emails/{id}", s.handleGetEmail)
 			r.Get("/api/emails/{id}/raw", s.handleGetRawEmail)
 			// Domains the account can use (all of them, for admins)
@@ -195,8 +201,12 @@ func (s *Server) Routes() http.Handler {
 				r.Post("/api/domains", s.handleCreateDomain)
 				r.Put("/api/domains/{id}", s.handleUpdateDomain)
 				r.Delete("/api/domains/{id}", s.handleDeleteDomain)
-				// One-time Cloudflare setup with a token that is not kept
+				// Cloudflare setup, with a pasted token or a saved one
 				r.Post("/api/domains/{id}/cloudflare", s.handleConnectCloudflare)
+				r.Get("/api/domains/{id}/cloudflare/token", s.handleMatchCloudflareToken)
+				r.Get("/api/cloudflare/tokens", s.handleListCloudflareTokens)
+				r.Post("/api/cloudflare/tokens", s.handleSaveCloudflareToken)
+				r.Delete("/api/cloudflare/tokens/{id}", s.handleDeleteCloudflareToken)
 
 				// Settings Management
 				r.Get("/api/settings", s.handleGetSettings)
@@ -208,6 +218,9 @@ func (s *Server) Routes() http.Handler {
 				r.Patch("/api/admin/users/{id}", s.handleAdminUpdateUser)
 				r.Post("/api/admin/users/{id}/password", s.handleAdminResetPassword)
 				r.Delete("/api/admin/users/{id}", s.handleAdminDeleteUser)
+
+				// Inboxes, held by an account or by no one (admins manage those)
+				r.Post("/api/admin/inboxes", s.handleAdminCreateInbox)
 
 				// Addresses a user reads and sends as
 				r.Post("/api/admin/users/{id}/mailboxes", s.handleAdminAssignMailbox)

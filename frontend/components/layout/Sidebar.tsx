@@ -12,6 +12,7 @@ import {
     Monitor,
     Moon,
     PenSquare,
+    Plus,
     Send,
     Settings,
     ShieldCheck,
@@ -21,7 +22,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { MAIL_CHANGED, MailServiceAPI, UNREAD_CHANGED } from "@/lib/api"
+import { MAIL_CHANGED, MailServiceAPI, UNREAD_CHANGED, type Domain, type Inbox as InboxInfo } from "@/lib/api"
 import { formatNumber } from "@/lib/format"
 import { APP_NAME } from "@/lib/brand"
 import { Button } from "@/components/ui/Button"
@@ -32,6 +33,7 @@ import { useAuth } from "@/lib/context/AuthContext"
 import { useDomain } from "@/lib/context/DomainContext"
 import { useCompose } from "@/lib/context/ComposeContext"
 import { useTheme, type Theme } from "@/components/layout/ThemeProvider"
+import { NewInboxDialog } from "@/components/layout/NewInboxDialog"
 
 const folders = [
     { href: "/", label: "Inbox", icon: Inbox },
@@ -56,15 +58,9 @@ export function Brand() {
 // Unread mail is picked up on this interval while the tab is visible
 const UNREAD_POLL_MS = 60_000
 
-function useUnreadCount(domainId?: string) {
-    const [count, setCount] = useState(0)
-
-    const refresh = useCallback(() => {
-        MailServiceAPI.unreadCount({ domain: domainId })
-            .then(setCount)
-            .catch(() => {}) // A missed refresh just leaves the last count
-    }, [domainId])
-
+// Calls refresh now, whenever mail or read state changes, and on an interval
+// while the tab is visible
+function useMailRefresh(refresh: () => void) {
     useEffect(() => {
         refresh()
         window.addEventListener(UNREAD_CHANGED, refresh)
@@ -78,8 +74,29 @@ function useUnreadCount(domainId?: string) {
             clearInterval(timer)
         }
     }, [refresh])
+}
 
+function useUnreadCount(domainId?: string, address?: string) {
+    const [count, setCount] = useState(0)
+    const refresh = useCallback(() => {
+        MailServiceAPI.unreadCount({ domain: domainId, address })
+            .then(setCount)
+            .catch(() => {}) // A missed refresh just leaves the last count
+    }, [domainId, address])
+    useMailRefresh(refresh)
     return count
+}
+
+// The inboxes the account reads, with their unread counts
+function useInboxes() {
+    const [inboxes, setInboxes] = useState<InboxInfo[]>([])
+    const refresh = useCallback(() => {
+        MailServiceAPI.listInboxes()
+            .then(setInboxes)
+            .catch(() => {})
+    }, [])
+    useMailRefresh(refresh)
+    return { inboxes, refresh }
 }
 
 function NavItem({
@@ -132,6 +149,39 @@ function DomainItem({ label, active, onClick }: { label: string; active: boolean
                 <span className={cn("h-1.5 w-1.5 rounded-full", active ? "bg-foreground" : "bg-muted-foreground/40")} />
             </span>
             <span className="truncate">{label}</span>
+        </button>
+    )
+}
+
+// One address under its domain. An address no account holds shows a shield:
+// admins manage it.
+function InboxItem({ inbox, active, showOwner, onClick }: { inbox: InboxInfo; active: boolean; showOwner: boolean; onClick: () => void }) {
+    const local = inbox.address.slice(0, inbox.address.lastIndexOf("@"))
+    const unassigned = inbox.user_id === ""
+    const title = !showOwner
+        ? inbox.address
+        : unassigned
+            ? `${inbox.address}: no one holds it, so admins manage it`
+            : `${inbox.address}: read by ${inbox.username || "an account"}`
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            title={title}
+            className={cn(
+                "flex h-7 w-full items-center gap-2 rounded-md pl-8 pr-2 text-left text-[13px] transition-colors",
+                active
+                    ? "bg-foreground/[0.08] font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
+            )}
+        >
+            <span className="min-w-0 flex-1 truncate">{local}</span>
+            {showOwner && unassigned && <ShieldCheck className="h-3.5 w-3.5 shrink-0 opacity-60" aria-label="Managed by admins" />}
+            {inbox.unread > 0 && (
+                <span className="text-xs font-medium tabular-nums text-foreground" aria-label={`${inbox.unread} unread`}>
+                    {formatNumber(inbox.unread)}
+                </span>
+            )}
         </button>
     )
 }
@@ -196,9 +246,11 @@ export function Sidebar() {
     const pathname = usePathname()
     const router = useRouter()
     const { isAdmin } = useAuth()
-    const { domains, currentDomain, setCurrentDomain } = useDomain()
+    const { domains, currentDomain, setCurrentDomain, currentInbox, setCurrentInbox } = useDomain()
     const { openCompose } = useCompose()
-    const unread = useUnreadCount(currentDomain?.id)
+    const unread = useUnreadCount(currentDomain?.id, currentInbox ?? undefined)
+    const { inboxes, refresh: refreshInboxes } = useInboxes()
+    const [newInboxFor, setNewInboxFor] = useState<Domain | null>(null)
 
     const onMailRoute = folders.some((f) => f.href === pathname)
 
@@ -207,6 +259,16 @@ export function Sidebar() {
         setCurrentDomain(domain)
         if (!onMailRoute) router.push("/")
     }
+
+    // Picking an inbox shows only that address's mail
+    const pickInbox = (domain: Domain, address: string) => {
+        setCurrentDomain(domain)
+        setCurrentInbox(address)
+        if (!onMailRoute) router.push("/")
+    }
+
+    // Inboxes show under the selected domain, or always when there's just one
+    const expanded = (d: Domain) => domains.length === 1 || currentDomain?.id === d.id
 
     return (
         <div className="flex h-full flex-col">
@@ -228,23 +290,63 @@ export function Sidebar() {
                     ))}
                 </div>
 
-                {domains.length > 1 && (
+                {domains.length > 0 && (domains.length > 1 || inboxes.length > 0 || isAdmin) && (
                     <div>
                         <p className="px-2 pb-1.5 text-xs text-muted-foreground">Domains</p>
                         <div className="space-y-0.5">
-                            <DomainItem label="All domains" active={!currentDomain} onClick={() => pickDomain(null)} />
-                            {domains.map((d) => (
-                                <DomainItem
-                                    key={d.id}
-                                    label={d.name}
-                                    active={currentDomain?.id === d.id}
-                                    onClick={() => pickDomain(d)}
-                                />
-                            ))}
+                            {domains.length > 1 && (
+                                <DomainItem label="All domains" active={!currentDomain} onClick={() => pickDomain(null)} />
+                            )}
+                            {domains.map((d) => {
+                                const own = inboxes.filter((b) => b.domain === d.name)
+                                return (
+                                    <div key={d.id} className="space-y-0.5">
+                                        <DomainItem
+                                            label={d.name}
+                                            active={currentDomain?.id === d.id && !currentInbox}
+                                            onClick={() => pickDomain(d)}
+                                        />
+                                        {expanded(d) && (
+                                            <>
+                                                {own.map((b) => (
+                                                    <InboxItem
+                                                        key={b.address}
+                                                        inbox={b}
+                                                        active={currentInbox === b.address}
+                                                        showOwner={isAdmin}
+                                                        onClick={() => pickInbox(d, b.address)}
+                                                    />
+                                                ))}
+                                                {isAdmin && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setNewInboxFor(d)}
+                                                        className="flex h-7 w-full items-center gap-2 rounded-md pl-8 pr-2 text-left text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                                                    >
+                                                        <Plus className="h-3.5 w-3.5" />
+                                                        New inbox
+                                                    </button>
+                                                )}
+                                            </>
+                                        )}
+                                    </div>
+                                )
+                            })}
                         </div>
                     </div>
                 )}
             </nav>
+
+            <NewInboxDialog
+                domain={newInboxFor}
+                onClose={() => setNewInboxFor(null)}
+                onCreated={(created) => {
+                    const d = newInboxFor
+                    setNewInboxFor(null)
+                    refreshInboxes()
+                    if (d) pickInbox(d, created.address)
+                }}
+            />
 
             <div className="space-y-0.5 p-3">
                 <NavItem href="/settings" label="Settings" icon={Settings} active={pathname.startsWith("/settings")} />

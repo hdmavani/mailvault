@@ -111,11 +111,15 @@ func (r *Repository) OwnerOf(ctx context.Context, address string) (string, error
 }
 
 // Assign gives an address to an account. The address must already be
-// normalized; ErrTaken is returned if anyone holds it.
+// normalized; ErrTaken is returned if anyone holds it. An inbox no one holds
+// (user_id "", managed by admins) is taken over. An empty userID creates such
+// an unassigned inbox.
 func (r *Repository) Assign(ctx context.Context, address, userID string) (*Mailbox, error) {
 	m := &Mailbox{Address: address, UserID: userID, CreatedAt: time.Now()}
 	res, err := r.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO mailboxes (address, user_id, created_at) VALUES (?, ?, ?)`,
+		`INSERT INTO mailboxes (address, user_id, created_at) VALUES (?, ?, ?)
+		 ON CONFLICT(address) DO UPDATE SET user_id = excluded.user_id
+		 WHERE mailboxes.user_id = '' AND excluded.user_id != ''`,
 		m.Address, m.UserID, m.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to assign mailbox: %w", err)

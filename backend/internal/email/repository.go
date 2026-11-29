@@ -191,6 +191,18 @@ func scope(filters Filters) (from string, args []interface{}, ok bool) {
 		args = append(args, filters.DomainID)
 	}
 
+	if filters.Address != "" {
+		switch filters.Folder {
+		case FolderSent, FolderDrafts:
+			// e.sender holds the From header, e.g. "Name <a@b>"
+			where = append(where, "(LOWER(e.sender) = ? OR LOWER(e.sender) LIKE ?)")
+			args = append(args, filters.Address, "%<"+filters.Address+">")
+		default:
+			where = append(where, "LOWER(e.mailbox) = ?")
+			args = append(args, filters.Address)
+		}
+	}
+
 	switch filters.Folder {
 	case FolderSent:
 		where = append(where, "e.mailbox = 'sent'", notDeleted)

@@ -21,6 +21,7 @@ type fakeCloudflare struct {
 	routingEnabled bool
 	enableStatus   string // what enabling reports; "" means "ready"
 	catchAll       map[string]any
+	rules          []map[string]any
 	denyWorkers    bool
 
 	calls        []string
@@ -91,6 +92,27 @@ func (f *fakeCloudflare) handler() http.Handler {
 			f.catchAll = f.catchAllPut
 			writeEnvelope(w, http.StatusOK, f.catchAll, 0, "")
 
+		case r.Method == http.MethodGet && path == "/zones/zone1/email/routing/rules":
+			if r.URL.Query().Get("page") != "1" {
+				writeEnvelope(w, http.StatusOK, []any{}, 0, "")
+				return
+			}
+			writeEnvelope(w, http.StatusOK, f.rules, 0, "")
+
+		case r.Method == http.MethodPut && strings.HasPrefix(path, "/zones/zone1/email/routing/rules/"):
+			id := strings.TrimPrefix(path, "/zones/zone1/email/routing/rules/")
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			for i, rule := range f.rules {
+				if rule["id"] == id {
+					body["id"] = id
+					f.rules[i] = body
+					writeEnvelope(w, http.StatusOK, body, 0, "")
+					return
+				}
+			}
+			writeEnvelope(w, http.StatusNotFound, nil, 2020, "Rule not found")
+
 		default:
 			writeEnvelope(w, http.StatusNotFound, nil, 7003, "No route for that URI")
 		}
@@ -115,10 +137,35 @@ func newFake(t *testing.T) (*fakeCloudflare, *Client) {
 			"enabled": true,
 			"actions": []map[string]any{{"type": "forward", "value": []string{"me@elsewhere.test"}}},
 		},
+		rules: []map[string]any{
+			rule("r1", "sales@example.com", true, map[string]any{"type": "forward", "value": []string{"boss@elsewhere.test"}}),
+			rule("r2", "old@example.com", false, map[string]any{"type": "forward", "value": []string{"x@elsewhere.test"}}),
+			rule("r3", "ops@example.com", true, map[string]any{"type": "worker", "value": []string{"mailservice-inbound-example-com"}}),
+			rule("r4", "void@example.com", true, map[string]any{"type": "drop"}),
+		},
 	}
 	srv := httptest.NewServer(f.handler())
 	t.Cleanup(srv.Close)
 	return f, NewClient(srv.URL+"/client/v4", "test-token")
+}
+
+func rule(id, addr string, enabled bool, action map[string]any) map[string]any {
+	return map[string]any{
+		"id": id, "name": addr, "enabled": enabled, "priority": 0,
+		"matchers": []map[string]any{{"type": "literal", "field": "to", "value": addr}},
+		"actions":  []map[string]any{action},
+	}
+}
+
+// ruleAction returns the first action of the rule with id, as JSON
+func (f *fakeCloudflare) ruleAction(id string) string {
+	for _, r := range f.rules {
+		if r["id"] == id {
+			b, _ := json.Marshal(r["actions"])
+			return string(b)
+		}
+	}
+	return ""
 }
 
 var setup = Setup{Domain: "example.com", HMACSecret: "s3cret", InboundURL: "https://mail.example.com/api/inbound/email"}
@@ -126,7 +173,7 @@ var setup = Setup{Domain: "example.com", HMACSecret: "s3cret", InboundURL: "http
 func TestConnectSetsUpEverything(t *testing.T) {
 	f, c := newFake(t)
 	steps, ok := Connect(context.Background(), c, setup)
-	if !ok || len(steps) != 4 {
+	if !ok || len(steps) != 5 {
 		t.Fatalf("ok=%v steps=%+v", ok, steps)
 	}
 
@@ -161,6 +208,28 @@ func TestConnectSetsUpEverything(t *testing.T) {
 	if !strings.Contains(steps[3].Detail, "me@elsewhere.test") {
 		t.Errorf("replaced rule not reported: %q", steps[3].Detail)
 	}
+
+	// Enabled address rules now hand mail to the Worker too; a disabled one is
+	// left alone, and so is one that already sends to the Worker
+	toWorker := `[{"type":"worker","value":["mailservice-inbound-example-com"]}]`
+	for _, id := range []string{"r1", "r3", "r4"} {
+		if got := f.ruleAction(id); got != toWorker {
+			t.Errorf("rule %s actions = %s", id, got)
+		}
+	}
+	if got := f.ruleAction("r2"); strings.Contains(got, "worker") {
+		t.Errorf("disabled rule was changed: %s", got)
+	}
+	for _, want := range []string{"sales@example.com (used to forward to boss@elsewhere.test)", "void@example.com (used to drop mail)", "old@example.com"} {
+		if !strings.Contains(steps[4].Detail, want) {
+			t.Errorf("rules step %q doesn't mention %q", steps[4].Detail, want)
+		}
+	}
+	for _, call := range f.calls {
+		if call == "PUT /zones/zone1/email/routing/rules/r3" || call == "PUT /zones/zone1/email/routing/rules/r2" {
+			t.Errorf("rewrote a rule it should have left: %s", call)
+		}
+	}
 }
 
 func TestConnectIsSafeToRepeat(t *testing.T) {
@@ -174,7 +243,7 @@ func TestConnectIsSafeToRepeat(t *testing.T) {
 		t.Fatalf("second run failed: %+v", steps)
 	}
 	for _, call := range f.calls {
-		if strings.HasSuffix(call, "/email/routing/dns") || call == "PUT /zones/zone1/email/routing/rules/catch_all" {
+		if strings.HasSuffix(call, "/email/routing/dns") || strings.HasPrefix(call, "PUT /zones/zone1/email/routing/rules/") {
 			t.Errorf("second run repeated %s", call)
 		}
 	}

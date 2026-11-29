@@ -79,6 +79,26 @@ are only needed when [building from source](#b-build-from-source).
 | `/var/lib/mailservice/mailstore/` | raw `.eml` files, the source of truth |
 | `/var/backups/mailservice/` | backups taken before upgrades |
 
+## Quick install (one command)
+
+`install.sh`, attached to every release, does Steps 1–4 and 6 below in one go: user and
+directories, the release (checksum verified), a config with a new `jwt_secret`, the systemd
+service, and the first admin, whose password it prints once. It never touches nginx, TLS, DNS or
+Cloudflare.
+
+```bash
+curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sudo sh
+# a specific version:
+curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sudo MAILSERVICE_VERSION=$VERSION sh
+```
+
+Check: it ends with `MailService <version> is running` and `curl -fsS http://127.0.0.1:9876/health`
+prints `{"status":"ok"}`. Hand the printed admin password to the operator privately. Then continue
+at [Step 5](#5-nginx-and-tls) and [Step 7](#7-add-the-mail-domain). An existing
+`/etc/mailservice/maild.yaml` is kept as it is.
+
+It also installs `/usr/local/sbin/mailservice-update` for upgrades (see [Upgrade](#upgrade)).
+
 ## Fresh install
 
 ### 1. System user and directories
@@ -232,31 +252,49 @@ anywhere else. An admin can read it again under Settings → Domains.
 
 Each Worker holds one domain's HMAC secret, so deploy one Worker per mail domain with a unique name.
 This needs Cloudflare access: an operator runs `npx wrangler login`, or provides
-`CLOUDFLARE_API_TOKEN` (with Workers Scripts: Edit permission) in the environment.
+`CLOUDFLARE_API_TOKEN` (with the Workers: Edit permission, formerly Workers Scripts) in the environment.
 
 **Or let the dashboard do Steps 8 and 9.** Once maild is reachable at `https://$HOST`, the
-operator opens Settings → Domains → Setup guide there, pastes a Cloudflare API token under
+operator opens Settings → Domains → Setup guide there, follows **Create the token in Cloudflare**
+(it opens Cloudflare's token form with the name and permissions filled in), pastes the token under
 **Connect automatically**, and maild deploys `mailservice-inbound-<domain>` with both secrets,
-enables Email Routing and sets the catch-all to the Worker. The token needs Zone › Zone › Read,
-Zone › Zone Settings › Edit, Zone › Email Routing Rules › Edit and Account › Workers Scripts ›
-Edit, limited to the mail domains. maild uses it for that one request and never stores or logs
-it. The operator creates and pastes the token; an agent never asks for it. Each step reports its
+enables Email Routing, sets the catch-all to the Worker and points every enabled address rule at it
+too (Cloudflare checks those before the catch-all; disabled rules are left alone). The token needs two permission
+policies: an account policy with **Workers: Edit**, and a zone policy limited to the mail domains
+with **Zone: Read**, **Zone Settings: Edit** and **Email Routing Rules: Edit**. Account permissions
+with similar names (Email Routing Addresses, Email Routing Account Rules) don't cover the zone ones.
+By default maild uses it for that one request. If `cloudflare.token_key` is set (the quick install
+sets it), the operator can tick **Save this token** and later domains in the same Cloudflare account
+connect in one click; saved tokens are encrypted with that key, never shown again, and listed (and
+deleted) under Settings → Domains → Saved Cloudflare tokens. Tokens are never logged. The operator
+creates and pastes the token; an agent never asks for it. Each step reports its
 result, and the run is safe to repeat (for example after rotating the domain's secret). Then
 skip to Step 10.
 
 ```bash
 cp -r /opt/mailservice/current/worker "/tmp/worker-$MAIL_DOMAIN" && cd "/tmp/worker-$MAIL_DOMAIN"
 sed -i "s/^name = .*/name = \"mailservice-inbound-${MAIL_DOMAIN//./-}\"/" wrangler.toml
-npx wrangler deploy
+printf 'addresses = ["*@%s"]\n' "$MAIL_DOMAIN" >> wrangler.toml   # deploy also sets the catch-all (Step 9)
+npx wrangler deploy                     # needs Wrangler 4.113+ and Email Routing on (Step 9, first part)
 npx wrangler secret put HMAC_KEY        # paste the domain's hmac_secret from Step 7
 printf '%s' "https://$HOST/api/inbound/email" | npx wrangler secret put INBOUND_API
 ```
 
 ### 9. Route the domain's mail to the Worker
 
-Cloudflare dashboard → `$MAIL_DOMAIN` → **Email → Email Routing**: enable it (Cloudflare adds
-the MX and SPF records), then under **Routing rules** set **Catch-all → Send to a Worker →**
-the Worker from Step 8. This step is done by the operator in the Cloudflare dashboard.
+Done by the operator in the Cloudflare dashboard, before the `wrangler deploy` in Step 8:
+
+1. **Compute → Email Service → Email Routing** (<https://dash.cloudflare.com/?to=/:account/email-service/routing>)
+   → **Onboard Domain** → pick `$MAIL_DOMAIN` → **Done**. Cloudflare adds and locks the MX, SPF and
+   DKIM (`cf2024-1._domainkey`) records. Error 2008 ("Non-Cloudflare MX records exist") means the
+   old provider's MX records must be deleted under **DNS → Records** first; onboard again right
+   after. If the domain already has an SPF record, add `include:_spf.mx.cloudflare.net` to it.
+2. The catch-all: the `addresses` line in Step 8 sets it on deploy. To do it by hand instead, open
+   the domain in Email Routing → **Routing Rules** → turn on **Catch-all rule** → action **Send to a
+   Worker** → the Worker from Step 8 → **Save**.
+
+Check: the domain's **Routing Rules** show the catch-all as Active, sending to
+`mailservice-inbound-<domain>`.
 
 ### 10. Sending: the operator's SMTP credentials
 
@@ -312,6 +350,20 @@ domain shows **Sends via SMTP relay** instead of **Internal mail only**.
 ## Upgrade
 
 Releases are forward-only: maild applies new database migrations at startup. **Always back up first.**
+
+On a server set up with the quick install (or with the layout above), one command does all of
+this section:
+
+```bash
+sudo mailservice-update                                  # latest release
+sudo MAILSERVICE_VERSION=$VERSION mailservice-update     # a specific version
+```
+
+It stops maild, copies `mail.db` (with its `-wal`/`-shm` files) and `maild.yaml` to
+`/var/backups/mailservice/<stamp>/`, switches `current` to the new release and starts it. If the
+new version doesn't answer `/health` within 30 seconds, it puts the previous release and database
+back and exits with an error. Running it while already on that version does nothing. To upgrade
+by hand instead:
 
 ```bash
 stamp=$(date +%Y%m%d-%H%M%S); dest=/var/backups/mailservice/$stamp
@@ -387,4 +439,5 @@ git tag v1.2.3 && git push origin v1.2.3     # v1.3.0-rc.1 style tags become pre
 
 It runs the CI checks, builds the dashboard once as static files, embeds it in static `maild`
 binaries for linux/amd64 and linux/arm64 (with `create-admin`), and attaches the archives and
-`SHA256SUMS` to a GitHub Release with generated notes.
+`SHA256SUMS` to a GitHub Release with generated notes, together with `scripts/install.sh` as
+`install.sh`, so `releases/latest/download/install.sh` is always the newest installer.

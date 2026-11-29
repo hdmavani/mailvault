@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"strings"
@@ -17,6 +18,16 @@ type Config struct {
 	Logger   LoggerConfig   `yaml:"logger"`
 	Auth     AuthConfig     `yaml:"auth"`
 	Web      WebConfig      `yaml:"web"`
+	// Cloudflare holds settings for setting up domains in Cloudflare
+	Cloudflare CloudflareConfig `yaml:"cloudflare"`
+}
+
+// CloudflareConfig defines how Cloudflare API tokens are kept
+type CloudflareConfig struct {
+	// TokenKey encrypts the Cloudflare API tokens admins save (64 hex
+	// characters, openssl rand -hex 32). Without it, tokens can only be used
+	// once and are never saved. Changing it makes saved tokens unreadable.
+	TokenKey string `yaml:"token_key"`
 }
 
 // ServerConfig defines HTTP server settings
@@ -113,6 +124,9 @@ func applyEnvOverrides(cfg *Config) {
 	if envWebRoot := os.Getenv("MAIL_WEB_ROOT"); envWebRoot != "" {
 		cfg.Web.Root = envWebRoot
 	}
+	if key := os.Getenv("MAIL_CLOUDFLARE_TOKEN_KEY"); key != "" {
+		cfg.Cloudflare.TokenKey = key
+	}
 }
 
 // Validate checks if the configuration is valid
@@ -162,6 +176,13 @@ func (c *Config) Validate() error {
 	// sign their own admin tokens, so never run with it
 	if strings.HasPrefix(c.Auth.JWTSecret, "CHANGE_ME") {
 		return fmt.Errorf("auth.jwt_secret is still the example placeholder; generate one with: openssl rand -hex 32")
+	}
+
+	// Optional, but when set it must be a usable AES-256 key
+	if k := c.Cloudflare.TokenKey; k != "" {
+		if b, err := hex.DecodeString(k); err != nil || len(b) != 32 {
+			return fmt.Errorf("cloudflare.token_key must be 64 hex characters; generate one with: openssl rand -hex 32")
+		}
 	}
 
 	return nil

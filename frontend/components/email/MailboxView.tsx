@@ -48,7 +48,8 @@ export function MailboxView({ folder }: { folder: Folder }) {
   // Sent mail and drafts are always read, so the filter only applies elsewhere
   const canFilterUnread = folder !== "sent" && folder !== "drafts";
   const unreadOnly = canFilterUnread && searchParams.get("unread") === "1";
-  const { currentDomain } = useDomain();
+  const { currentDomain, currentInbox, setCurrentInbox } = useDomain();
+  const address = currentInbox ?? undefined;
   const { me } = useAuth();
   const domainId = currentDomain?.id;
   const toast = useToast();
@@ -65,7 +66,7 @@ export function MailboxView({ folder }: { folder: Folder }) {
   const [search, setSearch] = useState(query);
 
   // Paging resets whenever the listing itself changes
-  const listKey = `${folder}|${query}|${domainId ?? ""}|${owner ?? ""}|${unreadOnly}`;
+  const listKey = `${folder}|${query}|${domainId ?? ""}|${address ?? ""}|${owner ?? ""}|${unreadOnly}`;
   const [page, setPage] = useState({ key: listKey, offset: 0 });
   const offset = page.key === listKey ? page.offset : 0;
 
@@ -85,7 +86,7 @@ export function MailboxView({ folder }: { folder: Folder }) {
     quietReload.current = false;
     setError(null);
 
-    MailServiceAPI.listEmails({ folder, q: query || undefined, domain: domainId, owner, unread: unreadOnly, limit: PAGE_SIZE, offset })
+    MailServiceAPI.listEmails({ folder, q: query || undefined, domain: domainId, address, owner, unread: unreadOnly, limit: PAGE_SIZE, offset })
       .then((res) => {
         if (cancelled) return;
         setEmails(res.emails ?? []);
@@ -103,7 +104,7 @@ export function MailboxView({ folder }: { folder: Folder }) {
     return () => {
       cancelled = true;
     };
-  }, [folder, query, domainId, owner, unreadOnly, offset, reloadKey]);
+  }, [folder, query, domainId, address, owner, unreadOnly, offset, reloadKey]);
 
   // Sending mail elsewhere in the app (compose) refreshes this list
   useEffect(() => {
@@ -269,6 +270,16 @@ export function MailboxView({ folder }: { folder: Folder }) {
               </Button>
             </div>
           </div>
+          {address && (
+            <div className="flex h-8 items-center justify-between gap-2 rounded-md bg-muted px-2.5 text-[13px]">
+              <span className="truncate">
+                Showing <span className="font-medium">{address}</span>
+              </span>
+              <button type="button" onClick={() => setCurrentInbox(null)} className="shrink-0 text-xs text-muted-foreground hover:text-foreground">
+                All of {currentDomain?.name ?? "this domain"}
+              </button>
+            </div>
+          )}
           {owner && (
             <div className="flex h-8 items-center justify-between gap-2 rounded-md bg-muted px-2.5 text-[13px]">
               <span className="truncate">

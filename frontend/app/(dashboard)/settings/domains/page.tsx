@@ -17,6 +17,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/Menu";
 import { useConfirm } from "@/components/ui/Confirm";
 import { useToast } from "@/components/ui/Toast";
+import { CloudflareTokens } from "@/components/domains/CloudflareTokens";
 
 // Outbound mail goes through an SMTP relay (e.g. smtp.resend.com, Brevo, SES)
 const providers = [
@@ -166,6 +167,8 @@ export default function DomainsSettingsPage() {
                     )}
                 </div>
             )}
+
+            <CloudflareTokens />
 
             <AddDomainDialog
                 open={adding}

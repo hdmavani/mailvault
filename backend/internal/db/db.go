@@ -58,6 +58,7 @@ var migrations = []string{
 	"migrations/000009_mailboxes.up.sql",
 	"migrations/000010_token_version.up.sql",
 	"migrations/000011_api_tokens.up.sql",
+	"migrations/000012_cloudflare_tokens.up.sql",
 }
 
 // RunMigrations executes database migrations
