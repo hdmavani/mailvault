@@ -3,7 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/layout/ThemeProvider";
 import { ToastProvider } from "@/components/ui/Toast";
 import { ConfirmProvider } from "@/components/ui/Confirm";
-import { APP_NAME } from "@/lib/brand";
+import { APP_NAME, faviconSVG } from "@/lib/brand";
 import "./globals.css";
 
 // One quiet family for the interface, with its mono for text people copy
@@ -23,6 +23,16 @@ const mono = Geist_Mono({
 export const metadata: Metadata = {
   title: APP_NAME,
   description: "Secure, self-hosted email for your domains",
+  // favicon.ico (sized, so browsers that read SVG skip it) for older browsers
+  // and tools, then the SVG mark: sharp at any size and it follows light and
+  // dark mode. The apple-touch-icon is for home screens and bookmarks.
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "32x32" },
+      { url: `data:image/svg+xml,${encodeURIComponent(faviconSVG())}`, type: "image/svg+xml" },
+    ],
+    apple: { url: "/apple-touch-icon.png", sizes: "180x180" },
+  },
 };
 
 // Dark (black) by default, like Resend; people can still pick light or system
