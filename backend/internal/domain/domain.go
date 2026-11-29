@@ -42,6 +42,10 @@ func ValidProvider(p string) bool {
 	return false
 }
 
+// DefaultSMTPPort is used when a relay config has no port: submission with
+// STARTTLS, which every relay provider offers
+const DefaultSMTPPort = 587
+
 // OutboundConfigSMTP defines configuration for SMTP provider
 type OutboundConfigSMTP struct {
 	Host string `json:"smtp_host"`

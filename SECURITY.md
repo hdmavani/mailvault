@@ -37,11 +37,13 @@ Out of scope: spam filtering, and issues that require an already-compromised ser
   tokens, each domain's signing secret and SMTP passwords are encrypted in `mail.db` with
   AES-256-GCM, each bound to its row. Passwords are bcrypt hashes; agent tokens are stored as
   SHA-256 hashes.
-- **Never sent to the browser:** SMTP passwords and saved Cloudflare tokens. Domain signing
+- **Never sent to the browser:** SMTP passwords and saved Cloudflare tokens. A saved SMTP password
+  is reused only for the same host, port and username, so changing the relay needs it again. Domain signing
   secrets are shown to admins only, for setting up the Worker.
 - **Sessions:** the dashboard's session is an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over
-  HTTPS) that page scripts can't read; changes made with it also need an `X-Requested-With` header
-  that other sites can't send. Agents use bearer tokens.
+  HTTPS) that page scripts can't read. It's set only for sign-ins that carry the dashboard's
+  `X-Requested-With` header, and changes made with it need that header too, so other sites can
+  neither act with a session nor plant one. Agents use bearer tokens.
 - **Pages:** maild sends a Content-Security-Policy (the dashboard may only talk to its own origin),
   `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`. Mail HTML is sanitized and
   shown in a sandboxed frame without scripts; remote images load only when the reader allows it.

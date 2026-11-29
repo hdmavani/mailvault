@@ -206,7 +206,9 @@ function SendingDialog({ domain, onClose, onSaved }: {
     // Reset the form whenever a different domain is opened
     if (domain && loadedFor !== domain.id) {
         setLoadedFor(domain.id);
-        setForm({ ...(domain.outbound_config || {}), provider: domain.outbound_provider || "" });
+        const cfg = domain.outbound_config || {};
+        // 587 (STARTTLS) unless another port was saved, shown in the field rather than as a hint
+        setForm({ ...cfg, smtp_port: cfg.smtp_port || 587, provider: domain.outbound_provider || "" });
         setError(null);
     }
     if (!domain && loadedFor) setLoadedFor(null);
@@ -267,7 +269,7 @@ function SendingDialog({ domain, onClose, onSaved }: {
                         <Field
                             label="Password"
                             htmlFor="smtp-pass"
-                            hint={form.smtp_pass_set ? "A password is saved. Leave this empty to keep it." : undefined}
+                            hint={form.smtp_pass_set ? "A password is saved. Leave this empty to keep it; enter it again if you change the host, port or username." : undefined}
                         >
                             <Input
                                 id="smtp-pass"

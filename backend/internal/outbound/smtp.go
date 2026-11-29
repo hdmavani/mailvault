@@ -31,8 +31,12 @@ func NewSMTPSender(configJSON json.RawMessage, allowPrivate bool) (*SMTPSender, 
 	if err := json.Unmarshal(configJSON, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse SMTP config: %w", err)
 	}
-	if cfg.Host == "" || cfg.Port == 0 {
-		return nil, fmt.Errorf("SMTP config missing host or port (host=%q, port=%d)", cfg.Host, cfg.Port)
+	if cfg.Port == 0 {
+		// Saved before the port was required; the dashboard showed 587
+		cfg.Port = domain.DefaultSMTPPort
+	}
+	if cfg.Host == "" {
+		return nil, fmt.Errorf("SMTP config has no host; set it under Settings > Domains > Sending")
 	}
 	if !allowPrivate {
 		if err := CheckHost(cfg.Host); err != nil {

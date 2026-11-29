@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/hdmavani/mailvault/internal/domain"
@@ -52,25 +53,53 @@ func redactOutbound(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-// keepSMTPPassword fills an update's empty smtp_pass from the stored config,
-// since the dashboard never receives the password to send back
-func keepSMTPPassword(update, stored json.RawMessage) json.RawMessage {
-	var next map[string]any
-	if json.Unmarshal(update, &next) != nil {
-		return update
+// errNewRelayPassword: the relay changed but no password came with it
+var errNewRelayPassword = errors.New("enter the SMTP password again: the host, port or username changed")
+
+// keepSMTPPassword turns an update's relay config into what is stored. The
+// update is decoded once into the typed config; the same-relay check runs on
+// that value and exactly that value is saved, so differently-cased or
+// repeated keys can't make the checked host differ from the stored one.
+// An empty smtp_pass keeps the saved password, since the dashboard never
+// receives it, but only for the same relay (host, port and username):
+// otherwise pointing the host at another server would hand it the password.
+func keepSMTPPassword(update, stored json.RawMessage) (json.RawMessage, error) {
+	var now domain.OutboundConfigSMTP
+	if err := json.Unmarshal(update, &now); err != nil {
+		return nil, errors.New("invalid SMTP settings")
 	}
-	delete(next, "smtp_pass_set")
-	if pass, _ := next["smtp_pass"].(string); pass == "" {
+	now.Host = strings.TrimSpace(now.Host)
+	now.User = strings.TrimSpace(now.User)
+	if now.Port == 0 {
+		now.Port = domain.DefaultSMTPPort
+	}
+	if now.Port < 1 || now.Port > 65535 {
+		return nil, errors.New("the SMTP port must be between 1 and 65535 (usually 587, or 465 for TLS)")
+	}
+
+	if now.Pass == "" {
 		var old domain.OutboundConfigSMTP
-		if json.Unmarshal(stored, &old) == nil && old.Pass != "" {
-			next["smtp_pass"] = old.Pass
+		if json.Unmarshal(stored, &old) == nil && old.Pass != "" && now.Host != "" {
+			if old.Port == 0 {
+				old.Port = domain.DefaultSMTPPort // saved without one, used as 587
+			}
+			sameRelay := strings.EqualFold(now.Host, strings.TrimSpace(old.Host)) &&
+				now.Port == old.Port && now.User == strings.TrimSpace(old.User)
+			if !sameRelay {
+				return nil, errNewRelayPassword
+			}
+			now.Pass = old.Pass
 		}
 	}
-	out, err := json.Marshal(next)
-	if err != nil {
-		return update
+	if now.Host == "" {
+		// No relay: nothing worth keeping
+		return json.RawMessage("{}"), nil
 	}
-	return out
+	out, err := json.Marshal(now)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // canSend reports whether a domain has an SMTP relay configured
@@ -250,7 +279,12 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 		d.OutboundProvider = *input.OutboundProvider
 	}
 	if input.OutboundConfig != nil {
-		d.OutboundConfig = keepSMTPPassword(input.OutboundConfig, d.OutboundConfig)
+		cfg, err := keepSMTPPassword(input.OutboundConfig, d.OutboundConfig)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		d.OutboundConfig = cfg
 	}
 	if err := s.domainRepo.Update(r.Context(), d); err != nil {
 		s.logger.ErrorContext(r.Context(), "failed to update domain", "error", err)

@@ -47,7 +47,15 @@ func TestSessionCookie(t *testing.T) {
 	e := newTestEnv(t)
 	e.account("alice", user.RoleUser)
 
-	rec := e.do(http.MethodPost, "/api/login", "", map[string]string{"username": "alice", "password": testPassword})
+	creds := map[string]string{"username": "alice", "password": testPassword}
+
+	// A login without the dashboard's header (a form posted from another
+	// site, or a script) gets the token but no cookie: no login CSRF
+	if rec := e.cookieRequest(http.MethodPost, "/api/login", nil, false, creds); rec.Code != http.StatusOK || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("login without header = %d, cookies %v", rec.Code, rec.Result().Cookies())
+	}
+
+	rec := e.cookieRequest(http.MethodPost, "/api/login", nil, true, creds)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login = %d", rec.Code)
 	}
@@ -97,6 +105,7 @@ func TestSecureCookieOverHTTPS(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"username":"alice","password":"`+testPassword+`"}`))
 		req.RemoteAddr = "127.0.0.1:5000" // nginx on the same machine, a trusted proxy
 		req.Header.Set("X-Forwarded-Proto", proto)
+		req.Header.Set("X-Requested-With", "MailService")
 		rec := httptest.NewRecorder()
 		e.handler.ServeHTTP(rec, req)
 		return rec
@@ -156,7 +165,6 @@ func TestSMTPPasswordNotReturned(t *testing.T) {
 
 	// Saving again without the password (as the dashboard does) keeps it
 	cfg["smtp_pass"] = ""
-	cfg["smtp_user"] = "u2"
 	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp", "outbound_config": cfg}), http.StatusOK, nil)
 	stored, err := e.domains.GetByID(t.Context(), d.ID)
 	if err != nil {
@@ -167,7 +175,106 @@ func TestSMTPPasswordNotReturned(t *testing.T) {
 		Pass string `json:"smtp_pass"`
 	}
 	json.Unmarshal(stored.OutboundConfig, &got)
-	if got.Pass != "relay-secret-pass" || got.User != "u2" {
+	if got.Pass != "relay-secret-pass" || got.User != "u" {
 		t.Fatalf("stored config = %+v", got)
 	}
+
+	// Pointing the relay elsewhere (another host, or another account on it)
+	// without a new password is refused, so the saved password can't be sent
+	// to another server
+	cfg["smtp_user"] = "u2"
+	if rec := e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp", "outbound_config": cfg}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("username change without password = %d", rec.Code)
+	}
+	cfg["smtp_user"] = "u"
+	cfg["smtp_host"] = "smtp.attacker.test"
+	rec := e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp", "outbound_config": cfg})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "password") {
+		t.Fatalf("host change without password = %d %s", rec.Code, rec.Body.String())
+	}
+	cfg["smtp_pass"] = "new-relay-pass"
+	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp", "outbound_config": cfg}), http.StatusOK, nil)
+}
+
+// Differently-cased or repeated keys can't make the checked relay differ from
+// the stored one: what is checked is exactly what is saved
+func TestSMTPPasswordCaseVariantKeys(t *testing.T) {
+	e := newTestEnv(t)
+	admin, _ := e.account("admin", user.RoleAdmin)
+	d := e.addDomain(admin, "example.com")
+	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp",
+		"outbound_config": map[string]any{"smtp_host": "smtp.relay.test", "smtp_port": 587, "smtp_user": "u", "smtp_pass": "relay-secret-pass"}}), http.StatusOK, nil)
+
+	put := func(config string) *httptest.ResponseRecorder {
+		body := `{"outbound_provider":"smtp","outbound_config":` + config + `}`
+		req := httptest.NewRequest(http.MethodPut, "/api/domains/"+d.ID, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+admin)
+		rec := httptest.NewRecorder()
+		e.handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, config := range []string{
+		`{"smtp_host":"smtp.relay.test","SMTP_HOST":"smtp.attacker.test","smtp_port":587,"smtp_user":"u","smtp_pass":""}`,
+		`{"SMTP_HOST":"smtp.attacker.test","smtp_host":"smtp.relay.test","Smtp_Host":"smtp.attacker.test","smtp_port":587,"smtp_user":"u"}`,
+	} {
+		rec := put(config)
+		stored, _ := e.domains.GetByID(t.Context(), d.ID)
+		if rec.Code == http.StatusOK && strings.Contains(string(stored.OutboundConfig), "attacker") {
+			t.Fatalf("saved password now goes to the attacker's host: %s", stored.OutboundConfig)
+		}
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", config, rec.Code)
+		}
+	}
+
+	// Extra keys the dashboard sends (provider, smtp_pass_set) are dropped,
+	// not stored
+	if rec := put(`{"provider":"smtp","smtp_pass_set":true,"smtp_host":"smtp.relay.test","smtp_port":587,"smtp_user":"u","smtp_pass":""}`); rec.Code != http.StatusOK {
+		t.Fatalf("plain re-save = %d %s", rec.Code, rec.Body.String())
+	}
+	stored, _ := e.domains.GetByID(t.Context(), d.ID)
+	var keys map[string]any
+	json.Unmarshal(stored.OutboundConfig, &keys)
+	if len(keys) != 4 || keys["smtp_pass"] != "relay-secret-pass" {
+		t.Errorf("stored = %v", keys)
+	}
+}
+
+// A relay saved without a port gets 587, and one saved that way earlier
+// keeps its password when re-saved with 587
+func TestSMTPPortDefaults(t *testing.T) {
+	e := newTestEnv(t)
+	admin, _ := e.account("admin", user.RoleAdmin)
+	d := e.addDomain(admin, "example.com")
+
+	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp",
+		"outbound_config": map[string]any{"smtp_host": "smtp.resend.com", "smtp_user": "resend", "smtp_pass": "re_key"}}), http.StatusOK, nil)
+	stored, _ := e.domains.GetByID(t.Context(), d.ID)
+	var cfg struct {
+		Port int    `json:"smtp_port"`
+		Pass string `json:"smtp_pass"`
+	}
+	json.Unmarshal(stored.OutboundConfig, &cfg)
+	if cfg.Port != 587 {
+		t.Fatalf("port = %d, want 587", cfg.Port)
+	}
+
+	// Saved by an older version with port 0: re-saving with 587 and no
+	// password is the same relay, so the password stays
+	stored.OutboundConfig = json.RawMessage(`{"smtp_host":"smtp.resend.com","smtp_port":0,"smtp_user":"resend","smtp_pass":"re_key"}`)
+	if err := e.domains.Update(t.Context(), stored); err != nil {
+		t.Fatal(err)
+	}
+	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp",
+		"outbound_config": map[string]any{"smtp_host": "smtp.resend.com", "smtp_port": 587, "smtp_user": "resend", "smtp_pass": ""}}), http.StatusOK, nil)
+	stored, _ = e.domains.GetByID(t.Context(), d.ID)
+	json.Unmarshal(stored.OutboundConfig, &cfg)
+	if cfg.Port != 587 || cfg.Pass != "re_key" {
+		t.Fatalf("stored = %+v", cfg)
+	}
+
+	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp",
+		"outbound_config": map[string]any{"smtp_host": "smtp.resend.com", "smtp_port": 70000, "smtp_user": "resend", "smtp_pass": "x"}}), http.StatusBadRequest, nil)
 }
