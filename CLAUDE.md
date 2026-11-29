@@ -18,6 +18,7 @@ This is a **self-hosted, Cloudflare-fronted email management system**. The archi
   - Security model
   - Mandated project structure
 - **`AGENTS.md`** - Agent role boundaries and constraints
+- **`docs/AGENT_INSTALL.md`** - Short path for an AI agent deploying with the one-command installer; start here for "install it on my server"
 - **`docs/DEPLOY.md`** - Deploy runbook (install, upgrade, rollback, release). Follow it for any deployment; `DEPLOYMENT.local.md` (gitignored, if present) overrides it for this operator's server
 
 **Always** verify implementation decisions against the overview doc before making changes.

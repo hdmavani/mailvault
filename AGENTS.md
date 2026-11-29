@@ -76,7 +76,7 @@ This project is **infrastructure-first**, not UI-first.
 
 ## Deploying
 
-Any agent asked to install, upgrade or roll back MailService follows **[docs/DEPLOY.md](docs/DEPLOY.md)** step by step. It is the single runbook: inputs to collect, commands, a check after each step, and what must be handed to a human (Cloudflare login, DNS, Email Routing).
+Any agent asked to install MailService on a server starts with **[docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md)**: the one-command installer, nginx and TLS, a check after each step, and what to hand to the operator. For upgrades, rollback and manual installs, follow **[docs/DEPLOY.md](docs/DEPLOY.md)** step by step. It is the single runbook: inputs to collect, commands, a check after each step, and what must be handed to a human (Cloudflare login, DNS, Email Routing).
 
 - If `DEPLOYMENT.local.md` exists at the repository root, it describes this operator's own server and overrides the generic paths and ports in the runbook. It is gitignored: read it, never copy it into tracked files.
 - Mail model: **receiving** is only Cloudflare Email Routing → Email Worker → maild. **Sending** to outside addresses is only through the operator's own SMTP provider, set per domain (Settings → Domains → Sending; runbook Step 10). Ask the operator for the SMTP host, port, username and password. Never invent them, sign up for a provider, run a mail server, or open port 25. Without SMTP a domain still receives, and its users can mail each other.

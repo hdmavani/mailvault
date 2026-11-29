@@ -4,6 +4,9 @@ A runbook that a person or an AI agent can follow from top to bottom to install,
 back MailService on a Linux server. Every command is meant to be run as written, after setting
 the variables in [Inputs](#inputs).
 
+> **Agents installing a new server:** the short path is [AGENT_INSTALL.md](./AGENT_INSTALL.md)
+> (one-command installer, nginx and TLS, hand-over). Use this runbook for everything else.
+>
 > **Agents:** if `DEPLOYMENT.local.md` exists at the repository root, it describes this
 > operator's own server (host, paths, ports, deploy script). Follow it instead of this
 > generic layout wherever the two differ, and never copy its contents into tracked files.

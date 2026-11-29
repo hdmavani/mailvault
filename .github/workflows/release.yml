@@ -77,7 +77,7 @@ jobs:
 
           cp backend/configs/maild.example.yaml backend/configs/nginx.conf.example "$out/configs/"
           cp worker/index.js worker/wrangler.toml "$out/worker/"
-          cp docs/DEPLOY.md "$out/docs/"
+          cp docs/DEPLOY.md docs/AGENT_INSTALL.md "$out/docs/"
           cp LICENSE README.md "$out/"
 
           tar -C dist -czf "dist/${name}.tar.gz" "$name"

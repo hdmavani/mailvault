@@ -38,6 +38,10 @@ previous version if the new one doesn't start:
 sudo mailservice-update
 ```
 
+**Using an AI agent?** Give it [docs/AGENT_INSTALL.md](./docs/AGENT_INSTALL.md). It has a prompt to paste
+into Claude Code, Codex or any agent with shell access, and walks the agent through installing,
+putting nginx and TLS in front, checking each step and handing the Cloudflare and SMTP parts to you.
+
 To set it up by hand instead, download a build from **[Releases](https://github.com/hdmavani/mailvault/releases)**
 (one static `maild` for linux amd64/arm64 that serves the API and the dashboard on one port) and follow
 **[docs/DEPLOY.md](./docs/DEPLOY.md)**: install, upgrade and rollback, written so a person or an
@@ -48,6 +52,7 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 ## 📚 Documentation
 
 - **[Project Overview](./cloudflare_based_mail_service_full_stack_project_overview.md)** - Complete architecture & design
+- **[Agent Install](./docs/AGENT_INSTALL.md)** - Deploy with an AI agent, step by step
 - **[Deploy Runbook](./docs/DEPLOY.md)** - Install, upgrade, rollback (start here)
 - **[Setup Guide](./docs/SETUP.md)** - Background on each component
 - **[Agent Access](./docs/AGENT_ACCESS.md)** - Connect Claude Code or any MCP client to a mailbox with scoped tokens
