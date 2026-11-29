@@ -15,9 +15,24 @@ type Repository struct {
 }
 
 // parseTime tries to parse time from string using multiple formats
+// storedTimeLayout is how times are written to the database: UTC, fixed
+// width, so sorting the column as text sorts by time. Mixed offsets
+// ("14:45 +0530" next to "09:54 +0000") would sort by each sender's clock.
+const storedTimeLayout = "2006-01-02T15:04:05.000000000Z"
+
+// formatTime renders t for storage
+func formatTime(t time.Time) string {
+	return t.UTC().Format(storedTimeLayout)
+}
+
 func parseTime(s string) time.Time {
 	if s == "" {
 		return time.Time{}
+	}
+	// Go's time.String() adds a monotonic clock reading (" m=+0.020317460")
+	// to times from time.Now(); older versions stored that text as is
+	if i := strings.Index(s, " m="); i > 0 {
+		s = s[:i]
 	}
 	// Try RFC3339
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
@@ -78,7 +93,7 @@ func (r *Repository) Insert(ctx context.Context, email *Email) error {
 		email.Sender,
 		string(recipientsJSON),
 		email.Subject,
-		email.ReceivedAt,
+		formatTime(email.ReceivedAt),
 		email.FilePath,
 		email.SizeBytes,
 		string(flagsJSON),
@@ -579,4 +594,44 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+// NormalizeStoredTimes rewrites received_at values stored in other layouts or
+// time zones (older versions kept each sender's own offset) as fixed-width
+// UTC, so the newest-first order is right. Returns how many rows changed.
+// Safe to run repeatedly; values it can't parse are left alone.
+func (r *Repository) NormalizeStoredTimes(ctx context.Context) (int, error) {
+	type stored struct{ id, at string }
+
+	// Collect first: the single SQLite connection can't update while a cursor is open
+	rows, err := r.db.QueryContext(ctx, `SELECT id, CAST(received_at AS TEXT) FROM emails`)
+	if err != nil {
+		return 0, fmt.Errorf("failed to read email times: %w", err)
+	}
+	var pending []stored
+	for rows.Next() {
+		var s stored
+		if err := rows.Scan(&s.id, &s.at); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("failed to scan email time: %w", err)
+		}
+		t := parseTime(s.at)
+		if t.IsZero() {
+			continue
+		}
+		if fixed := formatTime(t); fixed != s.at {
+			pending = append(pending, stored{id: s.id, at: fixed})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("rows iteration error: %w", err)
+	}
+
+	for i, s := range pending {
+		if _, err := r.db.ExecContext(ctx, `UPDATE emails SET received_at = ? WHERE id = ?`, s.at, s.id); err != nil {
+			return i, fmt.Errorf("failed to update email time: %w", err)
+		}
+	}
+	return len(pending), nil
 }

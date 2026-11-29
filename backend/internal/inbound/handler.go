@@ -203,9 +203,9 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		emailRecord.Sender = headers.From
 		emailRecord.Recipients = headers.To
 		emailRecord.Subject = headers.Subject
-		if !headers.Date.IsZero() {
-			emailRecord.ReceivedAt = headers.Date
-		}
+		// ReceivedAt stays the arrival time. The sender's Date header is
+		// theirs to set (a future date would pin a message to the top); it
+		// stays in the .eml for anyone who wants it.
 	}
 
 	// Insert metadata into database

@@ -72,6 +72,14 @@ func main() {
 		log.Info("decoded stored email headers", "count", n)
 	}
 
+	// Older versions stored each message's time in its sender's time zone,
+	// which sorted the inbox by the senders' clocks; store them all as UTC
+	if n, err := emailRepo.NormalizeStoredTimes(context.Background()); err != nil {
+		log.Error("failed to normalize stored email times", "error", err)
+	} else if n > 0 {
+		log.Info("normalized stored email times", "count", n)
+	}
+
 	// Initialize mail store
 	mailStore := mailstore.New(cfg.Storage.Root)
 	log.Info("mail store initialized", "root", cfg.Storage.Root)
