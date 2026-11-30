@@ -138,3 +138,88 @@ func TestImportFromResend(t *testing.T) {
 		t.Errorf("bad key = %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+// A whole domain: Resend lists everything, and each message goes to its
+// recipients on the domain. The key can be the domain's saved Resend relay
+// password, which no response ever contains.
+func TestImportDomainFromResendWithRelayKey(t *testing.T) {
+	e := newTestEnv(t)
+	admin, _ := e.account("admin", user.RoleAdmin)
+	d := e.addDomain(admin, "example.com")
+	other := e.addDomain(admin, "other.test")
+	cfg := map[string]any{"smtp_host": "smtp.resend.com", "smtp_port": 587, "smtp_user": "resend", "smtp_pass": "re_saved_key"}
+	e.expect(e.do(http.MethodPut, "/api/domains/"+d.ID, admin, map[string]any{"outbound_provider": "smtp", "outbound_config": cfg}), http.StatusOK, nil)
+
+	var sawTo []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/raw/re_1" {
+			io.WriteString(w, importSample)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer re_saved_key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/emails/receiving":
+			sawTo = append(sawTo, r.URL.Query().Get("to"))
+			io.WriteString(w, `{"has_more":false,"data":[
+				{"id":"re_1","from":"a@sender.test","to":["Info <Info@Example.com>","sales@example.com"],"cc":["info@example.com"],"subject":"Two of ours","message_id":"<m1@sender.test>","created_at":"2025-03-03 10:05:00+00"},
+				{"id":"re_2","from":"b@sender.test","to":["someone@else.test"],"subject":"Not ours","message_id":"<m2@sender.test>","created_at":"2025-03-03 10:06:00+00"}]}`)
+		case "/emails/receiving/re_1":
+			fmt.Fprintf(w, `{"id":"re_1","created_at":"2025-03-03 10:05:00+00","raw":{"download_url":"%s/raw/re_1"}}`, srv.URL)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	e.srv.newResend = func(key string) *importer.Resend {
+		return &importer.Resend{Key: key, Base: srv.URL, HTTP: srv.Client(), AllowHTTP: true}
+	}
+
+	// Only domains that send through Resend are offered, by name
+	rec := e.do(http.MethodGet, "/api/admin/import/resend/keys", admin, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), d.ID) || strings.Contains(rec.Body.String(), other.ID) || strings.Contains(rec.Body.String(), "re_saved_key") {
+		t.Fatalf("keys = %d %s", rec.Code, rec.Body.String())
+	}
+
+	var page struct {
+		Emails []struct {
+			ID      string `json:"id"`
+			Address string `json:"address"`
+		} `json:"emails"`
+	}
+	rec = e.do(http.MethodPost, "/api/admin/import/resend/list", admin, map[string]string{"key_domain": d.ID, "domain": "example.com"})
+	if strings.Contains(rec.Body.String(), "re_saved_key") {
+		t.Fatal("list response contains the saved key")
+	}
+	e.expect(rec, http.StatusOK, &page)
+	if len(sawTo) != 1 || sawTo[0] != "" {
+		t.Errorf("domain listing filtered by to=%q", sawTo)
+	}
+	got := []string{}
+	for _, m := range page.Emails {
+		got = append(got, m.ID+" "+m.Address)
+	}
+	if strings.Join(got, ",") != "re_1 info@example.com,re_1 sales@example.com" {
+		t.Errorf("listed = %v", got)
+	}
+
+	var res importer.Result
+	e.expect(e.do(http.MethodPost, "/api/admin/import/resend/email", admin, map[string]string{"key_domain": d.ID, "address": "sales@example.com", "id": "re_1"}), http.StatusOK, &res)
+	if res.Duplicate || res.ID == "" {
+		t.Fatalf("import = %+v", res)
+	}
+
+	// A domain without a Resend relay has no key to lend
+	rec = e.do(http.MethodPost, "/api/admin/import/resend/list", admin, map[string]string{"key_domain": other.ID, "domain": "example.com"})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("other domain's key = %d", rec.Code)
+	}
+	// Admins only
+	u, _ := e.account("plain", user.RoleUser)
+	if rec := e.do(http.MethodGet, "/api/admin/import/resend/keys", u, nil); rec.Code != http.StatusForbidden {
+		t.Errorf("user keys = %d", rec.Code)
+	}
+}

@@ -238,6 +238,7 @@ func (s *Server) Routes() http.Handler {
 
 				// Importing mail from another provider
 				r.Post("/api/admin/import/eml", s.handleImportEML)
+				r.Get("/api/admin/import/resend/keys", s.handleResendKeys)
 				r.Post("/api/admin/import/resend/list", s.handleResendList)
 				r.Post("/api/admin/import/resend/email", s.handleResendImport)
 

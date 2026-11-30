@@ -19,8 +19,10 @@ import {
     ImportAPI,
     MailServiceAPI,
     notifyMailChanged,
+    type Domain,
     type ImportResult,
     type Inbox,
+    type ResendKey,
     type ResendMessage,
 } from "@/lib/api";
 import { displayName, errorMessage, formatBytes, formatListDate } from "@/lib/format";
@@ -51,19 +53,26 @@ function outcome(res: ImportResult): Status {
     return res.duplicate ? "duplicate" : "imported";
 }
 
+// What an import writes to: one inbox, or (from Resend) every address on a domain
+const DOMAIN_PREFIX = "domain:";
+
 export default function ImportPage() {
     const { isAdmin } = useAuth();
     const [inboxes, setInboxes] = useState<Inbox[] | null>(null);
-    const [address, setAddress] = useState("");
+    const [domains, setDomains] = useState<Domain[]>([]);
+    const [target, setTarget] = useState("");
     const [source, setSource] = useState<"resend" | "eml">("resend");
 
     useEffect(() => {
         if (!isAdmin) return;
-        MailServiceAPI.listInboxes()
-            .then((list) => {
+        Promise.all([MailServiceAPI.listInboxes(), MailServiceAPI.listDomains()])
+            .then(([list, ds]) => {
                 const sorted = [...list].sort((a, b) => a.address.localeCompare(b.address));
+                const names = [...ds].sort((a, b) => a.name.localeCompare(b.name));
                 setInboxes(sorted);
-                setAddress((current) => current || sorted[0]?.address || "");
+                setDomains(names);
+                // A whole domain first: that's how Resend held the mail
+                setTarget((current) => current || (names[0] ? DOMAIN_PREFIX + names[0].name : sorted[0]?.address ?? ""));
             })
             .catch(() => setInboxes([]));
     }, [isAdmin]);
@@ -86,20 +95,25 @@ export default function ImportPage() {
         );
     }
 
-    if (inboxes.length === 0) {
+    if (domains.length === 0) {
         return (
             <div className="rounded-xl border">
                 <EmptyState
                     icon={CloudDownload}
-                    title="Create an inbox first"
-                    description="Mail is imported into an inbox on one of your domains. Add a domain, then create the inbox from the sidebar."
+                    title="Add a domain first"
+                    description="Mail is imported into the addresses of a domain on this server."
                     action={<Link href="/settings/domains" className="text-[13px] font-medium underline underline-offset-4">Go to domains</Link>}
                 />
             </div>
         );
     }
 
-    const holder = inboxes.find((i) => i.address === address);
+    // .eml files carry no routing, so they always go into one inbox
+    const domainTarget = target.startsWith(DOMAIN_PREFIX) && source === "resend" ? target.slice(DOMAIN_PREFIX.length) : "";
+    const inboxTarget = target.startsWith(DOMAIN_PREFIX)
+        ? inboxes.find((i) => i.domain === target.slice(DOMAIN_PREFIX.length))?.address ?? ""
+        : target;
+    const holder = inboxes.find((i) => i.address === inboxTarget);
 
     return (
         <div className="space-y-6">
@@ -108,16 +122,33 @@ export default function ImportPage() {
                     <Field
                         label="Import into"
                         htmlFor="import-inbox"
-                        hint={holder?.user_id
-                            ? <>Imported mail belongs to <span className="text-foreground">{holder.username}</span>, who reads this address.</>
-                            : "No one holds this address yet, so only administrators will see the imported mail until it's assigned."}
+                        hint={domainTarget
+                            ? <>Every message Resend received for an address on <span className="text-foreground">{domainTarget}</span> goes into that address&apos;s inbox here, and belongs to whoever reads it.</>
+                            : holder?.user_id
+                                ? <>Imported mail belongs to <span className="text-foreground">{holder.username}</span>, who reads this address.</>
+                                : "No one holds this address yet, so only administrators will see the imported mail until it's assigned."}
                     >
-                        <Select id="import-inbox" value={address} onChange={(e) => setAddress(e.target.value)}>
-                            {inboxes.map((i) => (
-                                <option key={i.address} value={i.address}>
-                                    {i.address}{i.username ? ` (${i.username})` : ""}
-                                </option>
-                            ))}
+                        <Select
+                            id="import-inbox"
+                            value={source === "eml" ? inboxTarget : target}
+                            onChange={(e) => setTarget(e.target.value)}
+                        >
+                            {domains.map((d) => {
+                                const own = inboxes.filter((i) => i.domain === d.name);
+                                if (source === "eml" && own.length === 0) return null;
+                                return (
+                                    <optgroup key={d.id} label={d.name}>
+                                        {source === "resend" && (
+                                            <option value={DOMAIN_PREFIX + d.name}>Every address on {d.name}</option>
+                                        )}
+                                        {own.map((i) => (
+                                            <option key={i.address} value={i.address}>
+                                                {i.address}{i.username ? ` (${i.username})` : ""}
+                                            </option>
+                                        ))}
+                                    </optgroup>
+                                );
+                            })}
                         </Select>
                     </Field>
                     <div className="space-y-1.5">
@@ -141,11 +172,22 @@ export default function ImportPage() {
                 </div>
             </section>
 
-            {/* Keyed by inbox: switching inboxes starts that import afresh */}
-            {source === "resend" ? <ResendImport key={address} address={address} /> : <EmlImport key={address} address={address} />}
+            {/* Keyed by target: switching starts that import afresh */}
+            {source === "resend" ? (
+                <ResendImport
+                    key={target}
+                    domain={domainTarget}
+                    address={domainTarget ? "" : inboxTarget}
+                    targetDomain={domainTarget || inboxTarget.split("@")[1] || ""}
+                />
+            ) : inboxTarget ? (
+                <EmlImport key={inboxTarget} address={inboxTarget} />
+            ) : (
+                <p className="text-[13px] text-muted-foreground">Create an inbox from the sidebar to import .eml files into it.</p>
+            )}
 
             <p className="text-xs leading-5 text-muted-foreground">
-                Messages the inbox already has (same Message-ID) are skipped, so an import can be run again safely.
+                Messages an inbox already has (same Message-ID) are skipped, so an import can be run again safely.
                 Each message keeps the time it was first received.
             </p>
         </div>
@@ -204,6 +246,13 @@ function Summary({ counts }: { counts: Partial<Record<Status, number>> }) {
     );
 }
 
+const keyOption = (on: boolean, disabled: boolean) =>
+    cn(
+        "flex items-center gap-3 rounded-lg border px-3 py-2.5 text-[13px] transition-colors",
+        on ? "border-brand/50 bg-brand/5" : "hover:bg-accent/40",
+        disabled ? "opacity-60" : "cursor-pointer"
+    );
+
 function tally<T extends { status: Status }>(rows: T[]) {
     const counts: Partial<Record<Status, number>> = {};
     for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1;
@@ -211,11 +260,17 @@ function tally<T extends { status: Status }>(rows: T[]) {
 }
 
 interface ResendRow extends ResendMessage {
+    key: string; // one message can go to several inboxes on a domain
     status: Status;
     error?: string;
 }
 
-function ResendImport({ address }: { address: string }) {
+// Where the Resend API key comes from: a domain's saved relay password, or typed in
+type KeyChoice = { kind: "saved"; domainId: string } | { kind: "typed" };
+
+function ResendImport({ address, domain, targetDomain }: { address: string; domain: string; targetDomain: string }) {
+    const [savedKeys, setSavedKeys] = useState<{ id: string; name: string }[] | null>(null);
+    const [keyChoice, setKeyChoice] = useState<KeyChoice>({ kind: "typed" });
     const [apiKey, setApiKey] = useState("");
     const [resendAddress, setResendAddress] = useState("");
     const [rows, setRows] = useState<ResendRow[] | null>(null);
@@ -227,20 +282,41 @@ function ResendImport({ address }: { address: string }) {
     const [progress, setProgress] = useState({ done: 0, total: 0 });
     const stop = useRef(false);
 
-    const lookup = { api_key: apiKey.trim(), address, source: resendAddress.trim() || undefined };
+    // Offer saved keys; prefer the one of the domain being imported
+    useEffect(() => {
+        ImportAPI.resendKeys()
+            .then((keys) => {
+                setSavedKeys(keys);
+                const own = keys.find((k) => k.name === targetDomain) ?? keys[0];
+                if (own) setKeyChoice({ kind: "saved", domainId: own.id });
+            })
+            .catch(() => setSavedKeys([]));
+    }, [targetDomain]);
+
+    const key: ResendKey = keyChoice.kind === "saved" ? { key_domain: keyChoice.domainId } : { api_key: apiKey.trim() };
+    const hasKey = keyChoice.kind === "saved" || !!apiKey.trim();
+    const lookup = domain
+        ? { ...key, domain }
+        : { ...key, address, source: resendAddress.trim() || undefined };
+    const scope = domain ? `addresses on ${domain}` : resendAddress.trim() || address;
 
     async function find(more = false) {
         setLoading(true);
         setError("");
         try {
             const page = await ImportAPI.resendList({ ...lookup, after: more ? next : undefined });
-            const fresh: ResendRow[] = page.emails.map((m) => ({ ...m, status: m.imported ? "present" : "new" }));
+            const fresh: ResendRow[] = page.emails.map((m) => ({
+                ...m,
+                address: m.address || address,
+                key: `${m.id}:${m.address || address}`,
+                status: m.imported ? "present" : "new",
+            }));
             setRows((prev) => (more && prev ? [...prev, ...fresh] : fresh));
             setNext(page.next);
             // Everything not already here starts selected
             setSelected((prev) => {
                 const s = more ? new Set(prev) : new Set<string>();
-                fresh.filter((r) => r.status === "new").forEach((r) => s.add(r.id));
+                fresh.filter((r) => r.status === "new").forEach((r) => s.add(r.key));
                 return s;
             });
         } catch (err) {
@@ -252,21 +328,21 @@ function ResendImport({ address }: { address: string }) {
 
     async function run() {
         if (!rows) return;
-        const queue = rows.filter((r) => selected.has(r.id) && (r.status === "new" || r.status === "failed"));
+        const queue = rows.filter((r) => selected.has(r.key) && (r.status === "new" || r.status === "failed"));
         stop.current = false;
         setRunning(true);
         setProgress({ done: 0, total: queue.length });
-        const update = (id: string, patch: Partial<ResendRow>) =>
-            setRows((prev) => prev && prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+        const update = (key: string, patch: Partial<ResendRow>) =>
+            setRows((prev) => prev && prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
 
         for (const [i, row] of queue.entries()) {
             if (stop.current) break;
-            update(row.id, { status: "working", error: undefined });
+            update(row.key, { status: "working", error: undefined });
             try {
-                const res = await ImportAPI.resendImport({ api_key: lookup.api_key, address, id: row.id });
-                update(row.id, { status: outcome(res) });
+                const res = await ImportAPI.resendImport({ ...key, address: row.address, id: row.id });
+                update(row.key, { status: outcome(res) });
             } catch (err) {
-                update(row.id, { status: "failed", error: errorMessage(err) });
+                update(row.key, { status: "failed", error: errorMessage(err) });
             }
             setProgress({ done: i + 1, total: queue.length });
         }
@@ -275,16 +351,16 @@ function ResendImport({ address }: { address: string }) {
         notifyMailChanged();
     }
 
-    const importable = rows?.filter((r) => selected.has(r.id) && (r.status === "new" || r.status === "failed")) ?? [];
+    const importable = rows?.filter((r) => selected.has(r.key) && (r.status === "new" || r.status === "failed")) ?? [];
     const selectable = rows?.filter((r) => r.status === "new" || r.status === "failed") ?? [];
-    const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
+    const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.key));
     const counts = useMemo(() => tally(rows ?? []), [rows]);
 
-    const toggle = (id: string) =>
+    const toggle = (k: string) =>
         setSelected((prev) => {
             const s = new Set(prev);
-            if (s.has(id)) s.delete(id);
-            else s.add(id);
+            if (s.has(k)) s.delete(k);
+            else s.add(k);
             return s;
         });
 
@@ -293,7 +369,9 @@ function ResendImport({ address }: { address: string }) {
             <Panel
                 n={1}
                 title="Connect to Resend"
-                description={<>Create an API key with <span className="text-foreground">Full access</span> in Resend, then paste it here. It&apos;s used only while this page is open and is never saved.</>}
+                description={savedKeys?.length
+                    ? "Use the API key a domain already sends with (Resend's SMTP password is an API key), or paste another."
+                    : <>Create an API key with <span className="text-foreground">Full access</span> in Resend, then paste it here. It&apos;s used only while this page is open and is never saved.</>}
             >
                 <form
                     className="space-y-4"
@@ -302,38 +380,80 @@ function ResendImport({ address }: { address: string }) {
                         find();
                     }}
                 >
+                    {savedKeys && savedKeys.length > 0 && (
+                        <div className="space-y-2" role="radiogroup" aria-label="Resend API key">
+                            {savedKeys.map((k) => {
+                                const on = keyChoice.kind === "saved" && keyChoice.domainId === k.id;
+                                return (
+                                    <label key={k.id} className={keyOption(on, running)}>
+                                        <input
+                                            type="radio"
+                                            name="resend-key-choice"
+                                            className="accent-[hsl(var(--brand))]"
+                                            checked={on}
+                                            disabled={running}
+                                            onChange={() => setKeyChoice({ kind: "saved", domainId: k.id })}
+                                        />
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block font-medium">Saved key from {k.name}</span>
+                                            <span className="block text-xs text-muted-foreground">The SMTP password {k.name} sends with. It stays on the server.</span>
+                                        </span>
+                                        <KeyRound className="h-4 w-4 text-muted-foreground" />
+                                    </label>
+                                );
+                            })}
+                            <label className={keyOption(keyChoice.kind === "typed", running)}>
+                                <input
+                                    type="radio"
+                                    name="resend-key-choice"
+                                    className="accent-[hsl(var(--brand))]"
+                                    checked={keyChoice.kind === "typed"}
+                                    disabled={running}
+                                    onChange={() => setKeyChoice({ kind: "typed" })}
+                                />
+                                <span className="min-w-0 flex-1">
+                                    <span className="block font-medium">Paste a different key</span>
+                                    <span className="block text-xs text-muted-foreground">Used only while this page is open, never saved.</span>
+                                </span>
+                            </label>
+                        </div>
+                    )}
                     <div className="grid gap-4 lg:grid-cols-2">
-                        <Field label="API key" htmlFor="resend-key">
-                            <div className="relative">
-                                <KeyRound className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                        {keyChoice.kind === "typed" && (
+                            <Field label="API key" htmlFor="resend-key">
+                                <div className="relative">
+                                    <KeyRound className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                                    <Input
+                                        id="resend-key"
+                                        type="password"
+                                        className="pl-8 font-mono"
+                                        autoComplete="off"
+                                        placeholder="re_…"
+                                        value={apiKey}
+                                        onChange={(e) => setApiKey(e.target.value)}
+                                        disabled={running}
+                                    />
+                                </div>
+                            </Field>
+                        )}
+                        {!domain && (
+                            <Field
+                                label="Address in Resend"
+                                htmlFor="resend-address"
+                                hint="Only if it's written differently there: Resend matches upper and lower case exactly."
+                            >
                                 <Input
-                                    id="resend-key"
-                                    type="password"
-                                    className="pl-8 font-mono"
-                                    autoComplete="off"
-                                    placeholder="re_…"
-                                    value={apiKey}
-                                    onChange={(e) => setApiKey(e.target.value)}
+                                    id="resend-address"
+                                    placeholder={address}
+                                    value={resendAddress}
+                                    onChange={(e) => setResendAddress(e.target.value)}
                                     disabled={running}
                                 />
-                            </div>
-                        </Field>
-                        <Field
-                            label="Address in Resend"
-                            htmlFor="resend-address"
-                            hint="Only if it's written differently there: Resend matches upper and lower case exactly."
-                        >
-                            <Input
-                                id="resend-address"
-                                placeholder={address}
-                                value={resendAddress}
-                                onChange={(e) => setResendAddress(e.target.value)}
-                                disabled={running}
-                            />
-                        </Field>
+                            </Field>
+                        )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
-                        <Button type="submit" disabled={!apiKey.trim() || loading || running}>
+                        <Button type="submit" disabled={!hasKey || loading || running}>
                             {loading && !rows ? <Loader2 className="animate-spin" /> : <CloudDownload />}
                             Find messages
                         </Button>
@@ -357,13 +477,15 @@ function ResendImport({ address }: { address: string }) {
                 muted={!rows}
                 description={rows
                     ? rows.length
-                        ? `${rows.length} message${rows.length === 1 ? "" : "s"} Resend received for ${resendAddress.trim() || address}${next ? " so far" : ""}.`
-                        : `Resend has no mail for ${resendAddress.trim() || address}. Resend keeps received mail only for your plan's retention period.`
-                    : "The messages Resend still has for this address appear here."}
+                        ? `${rows.length} message${rows.length === 1 ? "" : "s"} Resend received for ${scope}${next ? " so far" : ""}.`
+                        : next
+                            ? `Nothing for ${scope} on this page of Resend's mail yet; load more to keep looking.`
+                            : `Resend has no mail for ${scope}. Resend keeps received mail only for your plan's retention period.`
+                    : `The messages Resend still has for ${scope} appear here.`}
             >
-                {rows && rows.length > 0 && (
+                {rows && (rows.length > 0 || next) && (
                     <>
-                        <div className="overflow-hidden rounded-lg border">
+                        {rows.length > 0 && <div className="overflow-hidden rounded-lg border">
                             <div className="flex h-9 items-center gap-3 border-b bg-muted/40 px-3 text-xs text-muted-foreground">
                                 <input
                                     type="checkbox"
@@ -371,7 +493,7 @@ function ResendImport({ address }: { address: string }) {
                                     className="h-3.5 w-3.5 accent-[hsl(var(--brand))]"
                                     checked={allSelected}
                                     disabled={running || selectable.length === 0}
-                                    onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.id)))}
+                                    onChange={() => setSelected(allSelected ? new Set() : new Set(selectable.map((r) => r.key)))}
                                 />
                                 <span className="flex-1">Message</span>
                                 <span className="hidden w-24 sm:block">Received</span>
@@ -381,19 +503,22 @@ function ResendImport({ address }: { address: string }) {
                                 {rows.map((row) => {
                                     const canPick = row.status === "new" || row.status === "failed";
                                     return (
-                                        <li key={row.id}>
+                                        <li key={row.key}>
                                             <label className={cn("flex items-center gap-3 px-3 py-2.5 text-[13px]", canPick && !running && "cursor-pointer hover:bg-accent/50")}>
                                                 <input
                                                     type="checkbox"
                                                     className="h-3.5 w-3.5 accent-[hsl(var(--brand))]"
-                                                    checked={selected.has(row.id)}
+                                                    checked={selected.has(row.key)}
                                                     disabled={!canPick || running}
-                                                    onChange={() => toggle(row.id)}
+                                                    onChange={() => toggle(row.key)}
                                                 />
                                                 <span className="min-w-0 flex-1">
                                                     <span className="block truncate font-medium">{row.subject || "(no subject)"}</span>
                                                     <span className="block truncate text-xs text-muted-foreground">
                                                         {row.error ? <span className="text-destructive">{row.error}</span> : displayName(row.from)}
+                                                        {domain && !row.error && (
+                                                            <> → <span className="text-foreground/80">{row.address.split("@")[0]}</span></>
+                                                        )}
                                                     </span>
                                                 </span>
                                                 <span className="hidden w-24 shrink-0 text-xs tabular-nums text-muted-foreground sm:block">
@@ -410,7 +535,7 @@ function ResendImport({ address }: { address: string }) {
                                     );
                                 })}
                             </ul>
-                        </div>
+                        </div>}
                         {next && (
                             <Button variant="outline" size="sm" onClick={() => find(true)} disabled={loading || running}>
                                 {loading && <Loader2 className="animate-spin" />}

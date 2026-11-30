@@ -2,16 +2,26 @@
 
 ## From the dashboard
 
-Admins import under **Settings → Import mail**. Pick the inbox to import into, then either:
+Admins import under **Settings → Import mail**. Pick where to import into (a whole domain, or
+one inbox), then either:
 
-- **Resend:** paste a Resend API key with full access and choose **Find messages**. The page lists
-  what Resend still has for that address, marks messages the inbox already holds, and imports the
-  ones you tick, showing progress. The key is sent with each request and never saved.
+- **Resend:** choose the API key, then **Find messages**. The page lists what Resend still has,
+  marks messages the inbox already holds, and imports the ones you tick, showing progress.
+  - **Every address on a domain** lists all received mail and keeps messages sent (To or Cc) to
+    an address on that domain; each goes into that address's inbox. A message sent to two of the
+    domain's addresses is imported into both. Mail that reached you only as Bcc isn't matched;
+    import it per inbox with **Address in Resend**.
+  - **Key:** a domain that sends through Resend (SMTP host `smtp.resend.com`) already holds an
+    API key as its SMTP password, and the page offers it as "Saved key from …". The browser only
+    names the domain; the key stays on the server. A sending-only key can't read received mail,
+    so paste a full-access key if Resend refuses it. A pasted key is sent with each request and
+    never saved.
 - **.eml files:** drop the files on the page and choose **Import**.
 
 Each message keeps the time it was first received: Resend's receive time, or the message's Date
 header for files (a date in the future is capped at now). Messages the inbox already has (same
-Message-ID) are skipped. The dashboard calls `POST /api/admin/import/resend/list`,
+Message-ID) are skipped. The dashboard calls `GET /api/admin/import/resend/keys`, `POST /api/admin/import/resend/list`
+(`address` or `domain`; `api_key` or `key_domain`),
 `/api/admin/import/resend/email` and `/api/admin/import/eml?address=`, one message per request
 (admin and dashboard session only).
 

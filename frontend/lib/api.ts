@@ -433,11 +433,16 @@ export interface ImportResult {
 // One message Resend received, as listed before importing
 export interface ResendMessage {
   id: string;
+  address: string; // the inbox here it goes into
   from: string;
   subject: string;
   received_at: string;
   imported: boolean; // the inbox already holds it
 }
+
+// A typed-in Resend API key, or the ID of a domain whose saved Resend relay
+// password (which is an API key) the server should use
+export type ResendKey = { api_key?: string; key_domain?: string };
 
 // Importing mail from another provider (admins only). One message per
 // request; the Resend API key goes with each request and is never stored.
@@ -448,9 +453,13 @@ export const ImportAPI = {
       headers: { "Content-Type": "message/rfc822" },
       body: file,
     }),
-  resendList: (input: { api_key: string; address: string; source?: string; after?: string }) =>
+  // Domains that send through Resend, whose saved relay key (an API key)
+  // an import can use by naming the domain; the key itself is never sent here
+  resendKeys: () => json<{ id: string; name: string }[]>("/api/admin/import/resend/keys"),
+  // One address, or every address on a domain
+  resendList: (input: ResendKey & { address?: string; domain?: string; source?: string; after?: string }) =>
     json<{ emails: ResendMessage[]; next: string }>("/api/admin/import/resend/list", { method: "POST", json: input }),
-  resendImport: (input: { api_key: string; address: string; id: string }) =>
+  resendImport: (input: ResendKey & { address: string; id: string }) =>
     json<ImportResult>("/api/admin/import/resend/email", { method: "POST", json: input }),
 };
 

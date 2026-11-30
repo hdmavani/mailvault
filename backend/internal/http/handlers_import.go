@@ -2,12 +2,16 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
+	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/importer"
+	"github.com/hdmavani/mailvault/internal/mailbox"
 )
 
 // Importing mail from another provider: admins only, from a dashboard
@@ -98,15 +102,80 @@ func (s *Server) handleImportEML(w http.ResponseWriter, r *http.Request) {
 	s.importResult(w, r, res, err, "eml")
 }
 
+// resendSMTPHost is Resend's SMTP relay. Its password is an API key, so a
+// domain that sends through Resend already holds a key an import can use.
+const resendSMTPHost = "smtp.resend.com"
+
+// resendRelayKey returns the API key a domain's Resend relay uses, or "" when
+// the domain doesn't send through Resend
+func resendRelayKey(d *domain.Domain) string {
+	if d == nil || d.OutboundProvider != "smtp" {
+		return ""
+	}
+	var c domain.OutboundConfigSMTP
+	if json.Unmarshal(d.OutboundConfig, &c) != nil || !strings.EqualFold(strings.TrimSpace(c.Host), resendSMTPHost) {
+		return ""
+	}
+	return strings.TrimSpace(c.Pass)
+}
+
+// resendClient is a Resend client with the key the request names: typed in
+// (api_key), or the saved relay password of a domain that sends through
+// Resend (key_domain, a domain ID). The saved key never leaves the server.
+func (s *Server) resendClient(w http.ResponseWriter, r *http.Request, apiKey, keyDomain string) (*importer.Resend, bool) {
+	keyDomain = strings.TrimSpace(keyDomain)
+	if keyDomain == "" {
+		return s.newResend(apiKey), true
+	}
+	d, err := s.domainRepo.GetByID(r.Context(), keyDomain)
+	if err != nil {
+		s.logger.ErrorContext(r.Context(), "failed to load domain for Resend key", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return nil, false
+	}
+	key := resendRelayKey(d)
+	if key == "" {
+		http.Error(w, "That domain doesn't send through Resend, so it has no Resend key to use", http.StatusBadRequest)
+		return nil, false
+	}
+	return s.newResend(key), true
+}
+
+// GET /api/admin/import/resend/keys
+// Domains whose relay is Resend, whose saved key an import can use. Only
+// names; never the key.
+func (s *Server) handleResendKeys(w http.ResponseWriter, r *http.Request) {
+	domains, err := s.domainRepo.List(r.Context())
+	if err != nil {
+		s.logger.ErrorContext(r.Context(), "failed to list domains", "error", err)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		return
+	}
+	type keyDomain struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	out := []keyDomain{}
+	for i := range domains {
+		if resendRelayKey(&domains[i]) != "" {
+			out = append(out, keyDomain{ID: domains[i].ID, Name: domains[i].Name})
+		}
+	}
+	respondJSON(w, http.StatusOK, out)
+}
+
 type resendListRequest struct {
-	APIKey  string `json:"api_key"`
-	Address string `json:"address"` // mailbox here to import into
-	Source  string `json:"source"`  // address as Resend has it; defaults to Address
-	After   string `json:"after"`   // last Resend ID of the previous page
+	APIKey    string `json:"api_key"`
+	KeyDomain string `json:"key_domain"` // or use this domain's Resend relay key
+	Address   string `json:"address"`    // mailbox here to import into
+	Domain    string `json:"domain"`     // or every address on this domain, instead of Address
+	Source    string `json:"source"`     // address as Resend has it; defaults to Address
+	After     string `json:"after"`      // last Resend ID of the previous page
 }
 
 type resendListItem struct {
 	ID         string    `json:"id"`
+	Address    string    `json:"address"` // the mailbox here it goes into
 	From       string    `json:"from"`
 	Subject    string    `json:"subject"`
 	ReceivedAt time.Time `json:"received_at"`
@@ -121,19 +190,40 @@ func (s *Server) handleResendList(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	im := s.importer()
-	t, ok := s.importTarget(w, r, im, req.Address)
+	// One address, filtered by Resend; or a whole domain, where Resend lists
+	// everything and each message goes to its recipients on the domain
+	var address, domainName, source string
+	if d := strings.ToLower(strings.TrimSpace(req.Domain)); d != "" {
+		found, err := s.domainRepo.GetByName(r.Context(), d)
+		if err != nil {
+			s.logger.ErrorContext(r.Context(), "failed to look up import domain", "error", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			return
+		}
+		if found == nil {
+			http.Error(w, importer.ErrUnknownDomain.Error(), http.StatusBadRequest)
+			return
+		}
+		domainName = found.Name
+	} else {
+		t, ok := s.importTarget(w, r, s.importer(), req.Address)
+		if !ok {
+			return
+		}
+		address = t.Mailbox
+		source = strings.TrimSpace(req.Source)
+		if source == "" {
+			source = address
+		}
+	}
+
+	client, ok := s.resendClient(w, r, req.APIKey, req.KeyDomain)
 	if !ok {
 		return
 	}
-	source := strings.TrimSpace(req.Source)
-	if source == "" {
-		source = t.Mailbox
-	}
-
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	page, err := s.newResend(req.APIKey).List(ctx, source, strings.TrimSpace(req.After))
+	page, err := client.List(ctx, source, strings.TrimSpace(req.After))
 	if err != nil {
 		var re *importer.ResendError
 		if errors.As(err, &re) {
@@ -146,15 +236,21 @@ func (s *Server) handleResendList(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]resendListItem, 0, len(page.Emails))
 	for _, e := range page.Emails {
-		item := resendListItem{ID: e.ID, From: e.From, Subject: e.Subject, ReceivedAt: e.CreatedAt}
-		if e.MessageID != "" {
-			if item.Imported, err = s.emailRepo.HasMessageID(r.Context(), t.Mailbox, e.MessageID); err != nil {
-				s.logger.ErrorContext(r.Context(), "failed to check imported message", "error", err)
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-				return
-			}
+		targets := []string{address}
+		if domainName != "" {
+			targets = recipientsOn(domainName, e.To, e.Cc)
 		}
-		items = append(items, item)
+		for _, target := range targets {
+			item := resendListItem{ID: e.ID, Address: target, From: e.From, Subject: e.Subject, ReceivedAt: e.CreatedAt}
+			if e.MessageID != "" {
+				if item.Imported, err = s.emailRepo.HasMessageID(r.Context(), target, e.MessageID); err != nil {
+					s.logger.ErrorContext(r.Context(), "failed to check imported message", "error", err)
+					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+					return
+				}
+			}
+			items = append(items, item)
+		}
 	}
 	next := ""
 	if page.HasMore && len(page.Emails) > 0 {
@@ -168,9 +264,10 @@ func (s *Server) handleResendList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleResendImport(w http.ResponseWriter, r *http.Request) {
 	extendDeadlines(w)
 	var req struct {
-		APIKey  string `json:"api_key"`
-		Address string `json:"address"`
-		ID      string `json:"id"`
+		APIKey    string `json:"api_key"`
+		KeyDomain string `json:"key_domain"`
+		Address   string `json:"address"`
+		ID        string `json:"id"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -180,7 +277,11 @@ func (s *Server) handleResendImport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raw, receivedAt, err := s.newResend(req.APIKey).Raw(r.Context(), strings.TrimSpace(req.ID))
+	client, ok := s.resendClient(w, r, req.APIKey, req.KeyDomain)
+	if !ok {
+		return
+	}
+	raw, receivedAt, err := client.Raw(r.Context(), strings.TrimSpace(req.ID))
 	if err != nil {
 		s.importResult(w, r, nil, err, "resend")
 		return
@@ -188,4 +289,26 @@ func (s *Server) handleResendImport(w http.ResponseWriter, r *http.Request) {
 	defer raw.Close()
 	res, err := im.Import(r.Context(), t, raw, receivedAt)
 	s.importResult(w, r, res, err, "resend")
+}
+
+// recipientsOn returns the distinct addresses on domain among a message's
+// recipients ("Name <a@b>" or bare), normalized
+func recipientsOn(domain string, lists ...[]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, list := range lists {
+		for _, raw := range list {
+			addr := raw
+			if parsed, err := mail.ParseAddress(raw); err == nil {
+				addr = parsed.Address
+			}
+			norm, err := mailbox.Normalize(addr)
+			if err != nil || !strings.EqualFold(mailbox.DomainOf(norm), domain) || seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
 }
