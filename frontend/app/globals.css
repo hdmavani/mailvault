@@ -3,8 +3,9 @@
 @tailwind utilities;
 
 @layer base {
-    /* Black and white only, after Resend: pure neutrals, no accent color.
-       Red is kept solely for errors and destructive actions.
+    /* Neutrals carry the interface. One blue accent marks where you are and
+       what is new (current page, unread mail, links); green and amber are
+       for status only, red for errors and destructive actions.
 
        Regions are separated by depth rather than lines: the sidebar sits on
        the canvas (--sidebar) and content on a raised panel (--background). */
@@ -39,10 +40,9 @@
 
         --sidebar: 0 0% 97%;
 
-        /* Former accent and status colors, now monochrome */
-        --brand: 0 0% 9%;
-        --success: 0 0% 9%;
-        --warning: 0 0% 43%;
+        --brand: 221 83% 53%;
+        --success: 142 72% 29%;
+        --warning: 32 95% 40%;
 
         --radius: 0.5rem;
     }
@@ -78,9 +78,9 @@
 
         --sidebar: 0 0% 0%;
 
-        --brand: 0 0% 93%;
-        --success: 0 0% 93%;
-        --warning: 0 0% 58%;
+        --brand: 217 91% 65%;
+        --success: 142 69% 58%;
+        --warning: 38 92% 60%;
     }
 
     * {

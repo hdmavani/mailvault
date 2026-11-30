@@ -5,6 +5,7 @@ import PostalMime, { type Address, type Attachment, type Email as ParsedEmail } 
 import {
     Archive,
     ArrowLeft,
+    ChevronDown,
     Download,
     Mail,
     MailOpen,
@@ -26,6 +27,8 @@ import { Menu, MenuItem } from "@/components/ui/Menu"
 import { useCompose } from "@/lib/context/ComposeContext"
 import { useToast } from "@/components/ui/Toast"
 import { MessageBody } from "./MessageBody"
+import { HeaderDetails } from "./HeaderDetails"
+import { cn } from "@/lib/utils"
 
 export type EmailAction = "archive" | "delete" | "restore" | "destroy"
 
@@ -107,11 +110,14 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
     const [error, setError] = useState<string | null>(null)
     const [attempt, setAttempt] = useState(0)
     const [translatedSubject, setTranslatedSubject] = useState<string | null>(null)
+    // Full header fields (Cc, Bcc, Reply-To, Message-ID…) are hidden until asked for
+    const [showDetails, setShowDetails] = useState(false)
     const { openCompose, openDraft } = useCompose()
     const toast = useToast()
 
     useEffect(() => {
         setTranslatedSubject(null)
+        setShowDetails(false)
         if (!emailId) {
             setMessage(null)
             return
@@ -301,24 +307,41 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                 <article className="px-5 py-6 md:px-8">
                     <h1 className="text-xl font-semibold leading-snug">{translatedSubject ?? subject}</h1>
 
-                    {/* Who it's from carries the weight; the other header fields sit quietly beneath */}
+                    {/* Who it's from carries the weight; everything else waits behind Details */}
                     <div className="mt-5 flex items-start gap-3">
-                        <Avatar fallback={(from.name || from.address || "?").slice(0, 1)} className="mt-0.5 h-9 w-9 text-[13px]" />
+                        <Avatar
+                            fallback={(from.name || from.address || "?").slice(0, 1)}
+                            seed={from.address}
+                            className="mt-0.5 h-10 w-10 text-sm"
+                        />
                         <div className="min-w-0 flex-1 text-[13px] leading-5">
                             <div className="flex items-baseline justify-between gap-4">
                                 <p className="truncate">
-                                    <span className="font-medium">{from.name || from.address}</span>
-                                    {from.name && <span className="ml-1.5 text-muted-foreground">{from.address}</span>}
+                                    <span className="font-semibold">{from.name || from.address}</span>
+                                    {from.name && <span className="ml-1.5 text-muted-foreground">&lt;{from.address}&gt;</span>}
                                 </p>
-                                <time dateTime={email.received_at} className="shrink-0 text-xs text-muted-foreground">
+                                <time dateTime={email.received_at} className="shrink-0 text-xs text-muted-foreground" title={formatDateTime(email.received_at)}>
                                     {formatDateTime(email.received_at)}
                                 </time>
                             </div>
-                            <p className="truncate text-muted-foreground">
-                                To {recipients.length ? recipients.join(", ") : displayName(email.mailbox)}
-                            </p>
-                            {copied.length > 0 && <p className="truncate text-muted-foreground">Cc {copied.join(", ")}</p>}
-                            {blindCopied.length > 0 && <p className="truncate text-muted-foreground">Bcc {blindCopied.join(", ")}</p>}
+                            <div className="flex items-center gap-1 text-muted-foreground">
+                                <span className="truncate">
+                                    to {recipients.length ? recipients.slice(0, 2).join(", ") : displayName(email.mailbox)}
+                                    {recipients.length > 2 && ` +${recipients.length - 2}`}
+                                    {copied.length > 0 && `, cc ${copied.length}`}
+                                    {blindCopied.length > 0 && `, bcc ${blindCopied.length}`}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDetails((v) => !v)}
+                                    aria-expanded={showDetails}
+                                    className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-xs font-medium text-foreground/80 hover:bg-accent hover:text-foreground"
+                                >
+                                    Details
+                                    <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", showDetails && "rotate-180")} />
+                                </button>
+                            </div>
+                            {showDetails && <HeaderDetails email={email} parsed={parsed} attachmentCount={attachments.length} />}
                         </div>
                     </div>
 

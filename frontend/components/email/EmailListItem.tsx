@@ -1,9 +1,10 @@
 "use client"
 
 import { cn } from "@/lib/utils"
-import { decodeMimeWords, displayName, formatListDate } from "@/lib/format"
+import { decodeMimeWords, displayName, formatListDate, parseAddress } from "@/lib/format"
 import { isRead, type Email, type Folder } from "@/lib/api"
 import { Badge } from "@/components/ui/Badge"
+import { Avatar } from "@/components/ui/Avatar"
 
 interface EmailListItemProps {
     email: Email
@@ -29,6 +30,8 @@ export function EmailListItem({ email, folder, isSelected, onClick }: EmailListI
 
     // The receiving address matters with catch-all routing across many mailboxes
     const address = email.mailbox.includes("@") ? email.mailbox : email.domain
+    // Who the avatar stands for: the other side of the conversation
+    const person = outgoing ? (email.recipients?.[0] ?? "") : email.sender || ""
 
     return (
         <button
@@ -36,13 +39,17 @@ export function EmailListItem({ email, folder, isSelected, onClick }: EmailListI
             onClick={onClick}
             aria-current={isSelected ? "true" : undefined}
             className={cn(
-                "flex w-full gap-3 rounded-lg py-2.5 pl-3 pr-3 text-left transition-colors focus-visible:bg-accent focus-visible:outline-none",
+                "relative flex w-full gap-3 rounded-lg py-2.5 pl-2.5 pr-3 text-left transition-colors focus-visible:bg-accent focus-visible:outline-none",
                 isSelected ? "bg-accent" : "hover:bg-accent/60"
             )}
         >
-            {/* The dot's column is always there, so read and unread rows share one text edge */}
-            <span className="flex h-5 w-1.5 shrink-0 items-center">
-                {unread && <span className="h-1.5 w-1.5 rounded-full bg-foreground" aria-label="Unread" />}
+            {isSelected && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-brand" aria-hidden />}
+            {/* The avatar carries the unread dot, so read and unread rows share one text edge */}
+            <span className="relative mt-0.5">
+                <Avatar fallback={displayName(person).slice(0, 1) || "?"} seed={parseAddress(person).address || person} />
+                {unread && (
+                    <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-background bg-brand" aria-label="Unread" />
+                )}
             </span>
 
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">

@@ -9,10 +9,10 @@ const variants = {
     default: "bg-primary text-primary-foreground",
     secondary: "bg-secondary text-secondary-foreground",
     outline: "border-border text-muted-foreground",
-    success: "border-border text-foreground",
-    warning: "border-border border-dashed text-muted-foreground",
+    success: "border-success/20 bg-success/10 text-success",
+    warning: "border-warning/25 bg-warning/10 text-warning",
     danger: "border-destructive/20 bg-destructive/10 text-destructive",
-    brand: "bg-secondary text-foreground",
+    brand: "border-brand/20 bg-brand/10 text-brand",
 }
 
 function Badge({ className, variant = "secondary", ...props }: BadgeProps) {

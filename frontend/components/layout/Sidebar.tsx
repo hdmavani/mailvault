@@ -48,7 +48,7 @@ const folders = [
 export function BrandMark({ className }: { className?: string }) {
     return (
         <span
-            className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-foreground text-[11px] font-bold text-background", className)}
+            className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-brand text-[11px] font-bold text-white", className)}
             aria-hidden
         >
             {APP_NAME.charAt(0).toUpperCase()}
@@ -132,10 +132,10 @@ function NavItem({
                     : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
             )}
         >
-            <Icon className="h-4 w-4" strokeWidth={active ? 2 : 1.75} />
+            <Icon className={cn("h-4 w-4", active && "text-brand")} strokeWidth={active ? 2 : 1.75} />
             <span className="flex-1">{label}</span>
             {count > 0 && (
-                <span className="text-xs font-medium tabular-nums text-foreground" aria-label={`${count} unread`}>
+                <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand/15 px-1.5 text-[11px] font-semibold tabular-nums text-brand" aria-label={`${count} unread`}>
                     {formatNumber(count)}
                 </span>
             )}
@@ -156,7 +156,7 @@ function DomainItem({ label, active, onClick }: { label: string; active: boolean
             )}
         >
             <span className="flex w-4 justify-center">
-                <span className={cn("h-1.5 w-1.5 rounded-full", active ? "bg-foreground" : "bg-muted-foreground/40")} />
+                <span className={cn("h-1.5 w-1.5 rounded-full", active ? "bg-brand" : "bg-muted-foreground/40")} />
             </span>
             <span className="truncate">{label}</span>
         </button>
@@ -188,7 +188,7 @@ function InboxItem({ inbox, active, showOwner, onClick }: { inbox: InboxInfo; ac
             <span className="min-w-0 flex-1 truncate">{local}</span>
             {showOwner && unassigned && <ShieldCheck className="h-3.5 w-3.5 shrink-0 opacity-60" aria-label="Managed by admins" />}
             {inbox.unread > 0 && (
-                <span className="text-xs font-medium tabular-nums text-foreground" aria-label={`${inbox.unread} unread`}>
+                <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand/15 px-1.5 text-[11px] font-semibold tabular-nums text-brand" aria-label={`${inbox.unread} unread`}>
                     {formatNumber(inbox.unread)}
                 </span>
             )}
