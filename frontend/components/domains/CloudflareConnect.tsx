@@ -76,7 +76,12 @@ function PolicyCard({
 // Sets up a domain's whole inbound path in Cloudflare. With a saved token
 // whose account holds the domain it's one click; otherwise the admin pastes a
 // token, used once or saved (encrypted) for the next domain.
-export function CloudflareConnect({ domain, inboundUrl }: { domain: Domain; inboundUrl: string }) {
+export function CloudflareConnect({ domain, inboundUrl, embedded = false }: {
+    domain: Domain;
+    inboundUrl: string;
+    // Inside the setup wizard, which gives the step its own heading and frame
+    embedded?: boolean;
+}) {
     const [token, setToken] = useState("");
     const [save, setSave] = useState(true);
     const [label, setLabel] = useState("");
@@ -154,24 +159,26 @@ export function CloudflareConnect({ domain, inboundUrl }: { domain: Domain; inbo
     };
 
     return (
-        <section className="space-y-4 rounded-lg border p-5">
-            <div className="space-y-1.5">
-                <h3 className="flex items-center gap-2 text-sm font-medium">
-                    <Zap className="h-4 w-4" />
-                    Connect automatically
-                </h3>
-                <p className="text-[13px] leading-relaxed text-muted-foreground">
-                    MailService does steps 2 to 5 for <code className="font-mono text-foreground">{domain.name}</code> with a
-                    Cloudflare API token: it deploys the Email Worker with this domain&apos;s secret, turns on Email Routing, and
-                    points the catch-all and every existing address rule at the Worker, so all of the domain&apos;s mail comes
-                    here. Run it again any time, for example after rotating the domain&apos;s secret.
-                </p>
-            </div>
+        <section className={embedded ? "space-y-4" : "space-y-4 rounded-lg border p-5"}>
+            {!embedded && (
+                <div className="space-y-1.5">
+                    <h3 className="flex items-center gap-2 text-sm font-medium">
+                        <Zap className="h-4 w-4" />
+                        Connect automatically
+                    </h3>
+                    <p className="text-[13px] leading-relaxed text-muted-foreground">
+                        MailService sets up Cloudflare for <code className="font-mono text-foreground">{domain.name}</code> with an
+                        API token: it deploys the Email Worker with this domain&apos;s secret, turns on Email Routing, and points
+                        the catch-all and every existing address rule at the Worker. Run it again any time, for example after
+                        rotating the domain&apos;s secret.
+                    </p>
+                </div>
+            )}
 
             {!httpsOrigin ? (
                 <FormMessage>
                     Cloudflare&apos;s Worker can only reach this server over HTTPS. Open this page at your mail host&apos;s
-                    public https:// address to connect automatically, or follow the steps below.
+                    public https:// address to connect automatically, or set it up by hand instead.
                 </FormMessage>
             ) : looking ? (
                 <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
@@ -288,7 +295,7 @@ export function CloudflareConnect({ domain, inboundUrl }: { domain: Domain; inbo
                         {result.steps.map((s) => (
                             <li key={s.id} className="flex gap-2.5 text-[13px]">
                                 {s.ok ? (
-                                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-foreground" aria-label="Done" />
+                                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-label="Done" />
                                 ) : (
                                     <X className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-label="Failed" />
                                 )}
@@ -301,7 +308,7 @@ export function CloudflareConnect({ domain, inboundUrl }: { domain: Domain; inbo
                     </ul>
                     <FormMessage tone={result.ok ? "success" : "error"}>
                         {result.ok
-                            ? `Done. Send a test email to test@${domain.name} (step 6).`
+                            ? `Done. Next, send a test email to test@${domain.name}.`
                             : "Stopped at the failed step. Fix it and connect again; finished steps are skipped or safely repeated."}
                     </FormMessage>
                     {result.saved && (

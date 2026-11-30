@@ -87,7 +87,7 @@ export default function DomainsSettingsPage() {
             await MailServiceAPI.updateDomain(domain.id, { hmac_secret: generateSecret() });
             await refreshDomains();
             toast({ title: "Secret rotated", description: "Update HMAC_KEY in the worker now." });
-            router.push(guideFor(domain, "#secrets"));
+            router.push(guideFor(domain, "&method=manual&step=secrets"));
         } catch (err) {
             toast({ title: "Couldn't rotate secret", description: errorMessage(err), tone: "error" });
         }
@@ -116,7 +116,7 @@ export default function DomainsSettingsPage() {
             </div>
 
             {!isLoading && domains.length === 0 ? (
-                <div className="rounded-lg border">
+                <div className="rounded-xl border">
                     <EmptyState
                         icon={Globe}
                         title="No domains yet"
@@ -125,12 +125,15 @@ export default function DomainsSettingsPage() {
                     />
                 </div>
             ) : (
-                <div className="divide-y rounded-lg border">
+                <div className="divide-y rounded-xl border bg-card">
                     {domains.map((domain) => (
-                        <div key={domain.id} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center">
+                        <div key={domain.id} className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center">
+                            <span className="hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand/10 text-brand sm:flex">
+                                <Globe className="h-4 w-4" />
+                            </span>
                             <div className="min-w-0 flex-1 space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <span className="truncate text-[13px] font-medium">{domain.name}</span>
+                                    <span className="truncate text-sm font-medium">{domain.name}</span>
                                     <Badge variant="success">Receiving</Badge>
                                     {canSend(domain)
                                         ? <Badge variant="outline">Sends via {providerLabel(domain.outbound_provider)}</Badge>
