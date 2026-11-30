@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { ImageOff, Languages, Loader2, type LucideIcon } from "lucide-react"
 import { hasRemoteContent, sanitizeEmailDocument } from "@/lib/sanitize"
+import { checkLink, type LinkCheck } from "@/lib/tracking"
+import { useConfirm } from "@/components/ui/Confirm"
+import { LinkDialog } from "./LinkDialog"
 import {
     canTranslate,
     createTranslator,
@@ -27,22 +30,28 @@ a{color:#0a0a0a;text-decoration:underline}
 blockquote{margin:0 0 0 .8ex;padding-left:1ex;border-left:2px solid #e5e5e5;color:#525252}
 `
 
-function HtmlFrame({ html, allowRemote, frameRef, onLoad }: {
+function HtmlFrame({ html, allowRemote, frameRef, onLoad, onLink }: {
     html: string
     allowRemote: boolean
     frameRef: React.RefObject<HTMLIFrameElement | null>
     onLoad: () => void
+    // A web link was clicked; the frame never opens one by itself
+    onLink: (link: LinkCheck) => void
 }) {
     const [height, setHeight] = useState(160)
     const onLoadRef = useRef(onLoad)
     onLoadRef.current = onLoad
+    const onLinkRef = useRef(onLink)
+    onLinkRef.current = onLink
 
     const doc = useMemo(() => {
         // Nothing loads from other servers (tracking pixels, web fonts) until
         // the reader asks; inline styles and embedded images always work
         const remote = allowRemote ? " https: http:" : ""
         const csp = `default-src 'none'; style-src 'unsafe-inline'${remote}; img-src data: blob:${remote}; font-src data:${remote}`
-        const head = `<meta http-equiv="Content-Security-Policy" content="${csp}"><meta charset="utf-8"><base target="_blank"><style>${FRAME_CSS}</style>`
+        // No DNS lookups for links ahead of a click (a tracker learns of those
+        // too) and no Referer when a link does open
+        const head = `<meta http-equiv="Content-Security-Policy" content="${csp}"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="referrer" content="no-referrer"><meta charset="utf-8"><base target="_blank"><style>${FRAME_CSS}</style>`
         const clean = sanitizeEmailDocument(html)
         return "<!doctype html>" + clean.replace(/<head[^>]*>/i, (tag) => tag + head)
     }, [html, allowRemote])
@@ -64,14 +73,31 @@ function HtmlFrame({ html, allowRemote, frameRef, onLoad }: {
                 observer.observe(d.body)
             }
         }
+        // Every web link goes through onLink first, so a tracked click can be
+        // stopped. Other links (mailto:, #anchors) behave as usual.
+        const intercept = (e: MouseEvent) => {
+            if (e.type === "auxclick" && e.button !== 1) return
+            const a = (e.target as Element | null)?.closest?.("a[href]")
+            if (!a) return
+            const link = checkLink(a.getAttribute("href") ?? "")
+            if (!link) return
+            e.preventDefault()
+            onLinkRef.current(link)
+        }
+        let doc: Document | null = null
         const loaded = () => {
             measure()
+            doc = frame.contentDocument
+            doc?.addEventListener("click", intercept)
+            doc?.addEventListener("auxclick", intercept)
             onLoadRef.current()
         }
 
         frame.addEventListener("load", loaded)
         return () => {
             frame.removeEventListener("load", loaded)
+            doc?.removeEventListener("click", intercept)
+            doc?.removeEventListener("auxclick", intercept)
             observer?.disconnect()
         }
     }, [doc, frameRef])
@@ -125,6 +151,19 @@ interface MessageBodyProps {
 // Render with key={message id} so image and translation choices are per message
 export function MessageBody({ html, text, subject, onSubjectTranslated }: MessageBodyProps) {
     const [allowRemote, setAllowRemote] = useState(false)
+    const [link, setLink] = useState<LinkCheck | null>(null)
+    const confirm = useConfirm()
+
+    // Loading remote content is what reports an open, so it's always asked
+    const showImages = async () => {
+        const ok = await confirm({
+            title: "Load remote images?",
+            description:
+                "Images can be tracking pixels. Loading them tells the sender that you opened this message, when, your IP address and roughly where you are.",
+            confirmLabel: "Load images",
+        })
+        if (ok) setAllowRemote(true)
+    }
     const remote = useMemo(() => !!html && hasRemoteContent(html), [html])
 
     const frameRef = useRef<HTMLIFrameElement>(null)
@@ -260,12 +299,13 @@ export function MessageBody({ html, text, subject, onSubjectTranslated }: Messag
                 {remote && !allowRemote && (
                     <Notice
                         icon={ImageOff}
-                        action={<Button variant="outline" size="sm" onClick={() => setAllowRemote(true)}>Show images</Button>}
+                        action={<Button variant="outline" size="sm" onClick={showImages}>Show images</Button>}
                     >
-                        Remote images are hidden to protect your privacy.
+                        Remote images are blocked, so the sender can&apos;t tell you opened this.
                     </Notice>
                 )}
-                <HtmlFrame html={html} allowRemote={allowRemote} frameRef={frameRef} onLoad={onFrameLoad} />
+                <HtmlFrame html={html} allowRemote={allowRemote} frameRef={frameRef} onLoad={onFrameLoad} onLink={setLink} />
+                <LinkDialog link={link} onClose={() => setLink(null)} />
             </div>
         )
     }

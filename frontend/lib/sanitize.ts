@@ -28,7 +28,13 @@ const REMOTE_URL = /^\s*(?:https?:)?\/\//i;
 
 // A whole message document, kept with its <style> rules for iframe rendering
 export function sanitizeEmailDocument(html: string): string {
-    return purifier().sanitize(html, { WHOLE_DOCUMENT: true, FORBID_TAGS: NO_FORMS }) as string;
+    // <link>, <meta> and <base> could load or redirect around the frame's
+    // policy; ping= reports a click to another server
+    return purifier().sanitize(html, {
+        WHOLE_DOCUMENT: true,
+        FORBID_TAGS: [...NO_FORMS, "link", "meta", "base"],
+        FORBID_ATTR: ["ping"],
+    }) as string;
 }
 
 // A fragment that will live inside the app's own DOM (a quoted reply, a draft
