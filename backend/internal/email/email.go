@@ -15,6 +15,16 @@ const (
 	FolderDrafts  = "drafts"
 	FolderArchive = "archive"
 	FolderTrash   = "trash"
+	// Filed on arrival by internal/filter, or moved there by the reader
+	FolderSpam       = "spam"
+	FolderPromotions = "promotions"
+)
+
+// Flags that file a message under Spam or Promotions (internal/filter sets
+// them on arrival)
+const (
+	FlagSpam      = "spam"
+	FlagPromotion = "promotion"
 )
 
 // Email represents an email message metadata
@@ -55,7 +65,7 @@ type Filters struct {
 	// One inbox: mail received at this address, or for sent and drafts,
 	// sent from it. Lowercase.
 	Address string
-	Folder  string // inbox (default), sent, archive or trash
+	Folder  string // inbox (default), sent, drafts, archive, trash, spam or promotions
 	Query   string // Search query
 	Unread  bool   // Only messages without the "read" flag
 	// Admins only: just the mail they read themselves, on their own addresses

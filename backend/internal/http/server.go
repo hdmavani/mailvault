@@ -14,6 +14,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/filter"
 	"github.com/hdmavani/mailvault/internal/importer"
 	"github.com/hdmavani/mailvault/internal/inbound"
 	"github.com/hdmavani/mailvault/internal/mailbox"
@@ -36,6 +37,7 @@ type Server struct {
 	settingsRepo *settings.Repository
 	mailboxRepo  *mailbox.Repository
 	templateRepo *templates.Repository
+	filter       *filter.Filter // files arriving mail under Spam or Promotions
 	tokenRepo    *apitoken.Repository
 	cfTokens     *cftoken.Store // saved Cloudflare tokens, encrypted
 	authService  *auth.Service
@@ -62,6 +64,7 @@ func New(
 	settingsRepo *settings.Repository,
 	mailboxRepo *mailbox.Repository,
 	templateRepo *templates.Repository,
+	blocklist *filter.Blocklist,
 	tokenRepo *apitoken.Repository,
 	cfTokens *cftoken.Store,
 	authService *auth.Service,
@@ -79,6 +82,7 @@ func New(
 		settingsRepo: settingsRepo,
 		mailboxRepo:  mailboxRepo,
 		templateRepo: templateRepo,
+		filter:       &filter.Filter{Blocks: blocklist},
 		tokenRepo:    tokenRepo,
 		cfTokens:     cfTokens,
 		authService:  authService,
@@ -136,6 +140,7 @@ func (s *Server) Routes() http.Handler {
 			parser.ParseHeaders,
 			s.hmacVerifier,
 			s.mailboxRepo.OwnerOf,
+			s.classify,
 		)
 		r.Post("/api/inbound/email", inboundHandler.Handle)
 	})
@@ -168,6 +173,10 @@ func (s *Server) Routes() http.Handler {
 			r.Delete("/api/emails/{id}", s.handleDeleteEmail)
 			r.Post("/api/emails/{id}/archive", s.handleArchiveEmail)
 			r.Post("/api/emails/{id}/restore", s.handleRestoreEmail)
+			// Filing: Spam, Promotions, or back to the inbox
+			r.Post("/api/emails/{id}/spam", s.handleFileEmail(email.FlagSpam))
+			r.Post("/api/emails/{id}/promotion", s.handleFileEmail(email.FlagPromotion))
+			r.Post("/api/emails/{id}/inbox", s.handleFileEmail(""))
 			r.Post("/api/emails/{id}/read", s.handleMarkRead)
 			r.Delete("/api/emails/{id}/read", s.handleMarkUnread)
 		})
@@ -193,6 +202,11 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/api/tokens", s.handleListTokens)
 			r.Post("/api/tokens", s.handleCreateToken)
 			r.Delete("/api/tokens/{id}", s.handleRevokeToken)
+
+			// Senders the account blocked; their mail is filed under Spam
+			r.Get("/api/blocked-senders", s.handleListBlocked)
+			r.Post("/api/blocked-senders", s.handleBlockSender)
+			r.Delete("/api/blocked-senders/{id}", s.handleUnblockSender)
 
 			// Message templates
 			r.Get("/api/templates", s.handleListTemplates)

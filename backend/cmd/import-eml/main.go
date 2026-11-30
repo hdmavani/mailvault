@@ -25,6 +25,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/filter"
 	"github.com/hdmavani/mailvault/internal/importer"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
@@ -86,6 +87,7 @@ func main() {
 		Mailboxes: mailbox.NewRepository(database),
 		Log:       logger.New(cfg.Logger.Level),
 		MaxSize:   cfg.Storage.MaxSizeBytes,
+		Filter:    &filter.Filter{Blocks: filter.NewBlocklist(database)},
 	}
 	// The mailbox must sit on a domain this server hosts, exactly as inbound requires
 	target, err := im.Resolve(ctx, mbox)

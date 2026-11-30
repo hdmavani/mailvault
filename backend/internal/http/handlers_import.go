@@ -32,6 +32,7 @@ func (s *Server) importer() *importer.Importer {
 		Mailboxes: s.mailboxRepo,
 		Log:       s.logger,
 		MaxSize:   s.config.Storage.MaxSizeBytes,
+		Filter:    s.filter,
 	}
 }
 

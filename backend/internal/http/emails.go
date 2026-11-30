@@ -54,7 +54,7 @@ func folderFromQuery(q url.Values) (string, bool) {
 	}
 
 	switch folder {
-	case email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash:
+	case email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash, email.FolderSpam, email.FolderPromotions:
 		return folder, true
 	}
 	return "", false

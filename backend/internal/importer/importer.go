@@ -16,6 +16,7 @@ import (
 
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/filter"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
 	"github.com/hdmavani/mailvault/internal/parser"
@@ -39,6 +40,9 @@ type Importer struct {
 	Mailboxes *mailbox.Repository
 	Log       *logger.Logger
 	MaxSize   int64 // storage.max_size_bytes; 0 means no limit
+	// Filter files imported mail under Spam or Promotions as inbound does;
+	// nil leaves everything in the inbox
+	Filter *filter.Filter
 }
 
 // Target is a mailbox messages are imported into
@@ -136,6 +140,9 @@ func (im *Importer) Import(ctx context.Context, t Target, raw io.Reader, receive
 		SizeBytes:  stored.Size,
 		Flags:      []string{},
 		ReceivedAt: ReceivedAt(receivedAt, headers.Date, time.Now()),
+	}
+	if im.Filter != nil {
+		rec.Flags = append(rec.Flags, im.Filter.Flags(ctx, owner, headers.From, headers.Header)...)
 	}
 	if err := im.Emails.Insert(ctx, rec); err != nil {
 		discard()

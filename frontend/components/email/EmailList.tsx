@@ -1,6 +1,6 @@
 "use client"
 
-import { Archive, CheckCheck, FileText, Inbox, Search, Send, Trash2 } from "lucide-react"
+import { Archive, CheckCheck, FileText, Inbox, Search, Send, ShieldCheck, Tag, Trash2 } from "lucide-react"
 import { EmailListItem } from "./EmailListItem"
 import { Email, type Folder } from "@/lib/api"
 import { Skeleton } from "@/components/ui/Skeleton"
@@ -22,6 +22,8 @@ const empty = {
     drafts: { icon: FileText, title: "No drafts", description: "Drafts you save while composing are kept here." },
     archive: { icon: Archive, title: "Archive is empty", description: "Archive messages to keep them out of your inbox." },
     trash: { icon: Trash2, title: "Trash is empty", description: "Deleted messages stay here until you delete them forever." },
+    spam: { icon: ShieldCheck, title: "No spam", description: "Mail from senders you block, and mail that fails sender checks, is kept here." },
+    promotions: { icon: Tag, title: "No promotions", description: "Newsletters and marketing mail are sorted here, away from your inbox." },
 }
 
 export function EmailList({

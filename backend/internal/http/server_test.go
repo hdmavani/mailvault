@@ -29,6 +29,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/filter"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
 	"github.com/hdmavani/mailvault/internal/security"
@@ -82,7 +83,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	tokens := apitoken.NewRepository(database)
 	srv := New(cfg, logger.New("ERROR"),
 		email.NewRepository(database.DB), users, domains,
-		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database),
+		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database), filter.NewBlocklist(database),
 		tokens, cftoken.NewStore(database, testSealer(t)), auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 
@@ -167,7 +168,12 @@ func (e *testEnv) deliverBody(d domain.Domain, mailbox, subject, body string) *h
 	e.t.Helper()
 	raw := "From: sender@example.org\r\nTo: " + mailbox + "\r\nSubject: " + subject +
 		"\r\nMessage-ID: <" + strconv.FormatInt(time.Now().UnixNano(), 10) + "@example.org>\r\n\r\n" + body + "\r\n"
+	return e.deliverRaw(d, mailbox, raw)
+}
 
+// deliverRaw posts a whole message, headers and all, as the worker would
+func (e *testEnv) deliverRaw(d domain.Domain, mailbox, raw string) *httptest.ResponseRecorder {
+	e.t.Helper()
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	mac := hmac.New(sha256.New, []byte(d.HMACSecret))
 	mac.Write([]byte(ts + "\n" + raw))

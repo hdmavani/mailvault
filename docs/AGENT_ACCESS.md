@@ -24,7 +24,7 @@ Nothing new has to be deployed. The endpoint is part of `maild` and is served un
 |---|---|---|---|
 | `mail:read` | List, search and read messages | `search_emails`, `read_email` | `GET /api/me`, `/api/emails`, `/api/emails/{id}`, `/api/emails/{id}/raw`, `/api/emails/unread-count`, `/api/domains` |
 | `mail:draft` | Save drafts for you to review and send | `save_draft` | `POST /api/emails/draft` |
-| `mail:modify` | Mark read or unread, archive, trash, restore | `update_email` | `POST/DELETE /api/emails/{id}/read`, `/archive`, `/restore`, `DELETE /api/emails/{id}` |
+| `mail:modify` | Mark read or unread, archive, trash, restore, file under spam, promotions or the inbox | `update_email` | `POST/DELETE /api/emails/{id}/read`, `/archive`, `/restore`, `/spam`, `/promotion`, `/inbox`, `DELETE /api/emails/{id}` |
 | `mail:send` | Send as your addresses (30 messages an hour per token) | `send_email` | `POST /api/emails/send` |
 
 `whoami` is available with any scope. Most assistants need only `mail:read` and `mail:draft`: the agent prepares replies and a person sends them.
@@ -66,9 +66,9 @@ curl -H "Authorization: Bearer mvat_…" "https://mail.example.com/api/emails?fo
 | Tool | What it does |
 |---|---|
 | `whoami` | The account, its addresses, and the token's scopes and expiry |
-| `search_emails` | Lists a folder (inbox, sent, drafts, archive or trash), with an optional text query, unread-only filter and paging |
+| `search_emails` | Lists a folder (inbox, sent, drafts, archive, trash, spam or promotions), with an optional text query, unread-only filter and paging |
 | `read_email` | Decoded headers, the body as plain text (HTML is reduced to text), and a list of attachments |
-| `update_email` | `mark_read`, `mark_unread`, `archive`, `trash` or `restore`. Nothing is deleted for good |
+| `update_email` | `mark_read`, `mark_unread`, `archive`, `trash`, `restore`, `spam`, `promotion` or `inbox`. Nothing is deleted for good |
 | `save_draft` | Saves a plain-text draft to Drafts. With `reply_to_id`, the draft is a threaded reply: To and Subject default from the original, and sending it from the dashboard keeps the thread |
 | `send_email` | Sends now. With `reply_to_id`, it threads the reply and defaults To and Subject |
 

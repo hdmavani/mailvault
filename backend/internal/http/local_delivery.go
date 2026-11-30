@@ -72,7 +72,9 @@ func (s *Server) deliverLocally(ctx context.Context, req *outbound.SendRequest, 
 			ReceivedAt: time.Now(),
 			FilePath:   stored.FilePath,
 			SizeBytes:  stored.Size,
-			Flags:      []string{},
+			// Colleagues' mail has no outside headers to judge; only the
+			// reader's block list applies
+			Flags: append([]string{}, s.filter.Flags(ctx, owner, displayAddress(req.From), nil)...),
 		}
 		if err := s.emailRepo.Insert(ctx, received); err != nil {
 			if rmErr := s.mailStore.Delete(stored.FilePath); rmErr != nil {

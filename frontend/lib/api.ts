@@ -1,6 +1,6 @@
 
 // Email types matching backend schema
-export type Folder = "inbox" | "sent" | "drafts" | "archive" | "trash";
+export type Folder = "inbox" | "sent" | "drafts" | "archive" | "trash" | "spam" | "promotions";
 
 export interface Email {
   id: string;
@@ -360,6 +360,8 @@ export const MailServiceAPI = {
   },
   archiveEmail: (id: string) => done(`/api/emails/${id}/archive`, { method: "POST" }),
   restoreEmail: (id: string) => done(`/api/emails/${id}/restore`, { method: "POST" }),
+  // File a message under Spam or Promotions, or back in the inbox
+  fileEmail: (id: string, to: "spam" | "promotion" | "inbox") => done(`/api/emails/${id}/${to}`, { method: "POST" }),
   deleteEmail: (id: string) => done(`/api/emails/${id}`, { method: "DELETE" }),
   deleteEmailPermanently: (id: string) => done(`/api/emails/${id}/permanent`, { method: "DELETE" }),
   sendEmail: (form: FormData) => done("/api/emails/send", { method: "POST", body: form }),
@@ -486,3 +488,19 @@ export function isRead(email: Pick<Email, "flags">): boolean {
 export function canSend(d: Domain): boolean {
   return d.can_send;
 }
+
+// A sender the account blocked: an address, or a whole domain ("@shop.example").
+// Their mail is still stored, filed under Spam.
+export interface BlockedSender {
+  id: string;
+  pattern: string;
+  created_at: string;
+}
+
+export const BlockedAPI = {
+  list: () => json<BlockedSender[]>("/api/blocked-senders"),
+  // Also files the mail already received from them under Spam
+  add: (pattern: string) =>
+    json<{ block: BlockedSender; moved: number }>("/api/blocked-senders", { method: "POST", json: { pattern } }),
+  remove: (id: string) => done(`/api/blocked-senders/${id}`, { method: "DELETE" }),
+};

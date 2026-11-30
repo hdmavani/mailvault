@@ -182,12 +182,20 @@ func (r *Repository) GetVisible(ctx context.Context, id string, v Viewer) (*Emai
 	return email, nil
 }
 
+// folderReceived is every received message not in the trash, whatever
+// folder it's in; for filing, never offered as a listing
+const folderReceived = "\x00received"
+
 const (
 	isDeleted   = `e.flags LIKE '%"deleted"%'`
 	notDeleted  = `e.flags NOT LIKE '%"deleted"%'`
 	notArchived = `e.flags NOT LIKE '%"archived"%'`
 	isArchived  = `(e.mailbox = 'archive' OR e.flags LIKE '%"archived"%')` // 'archive' mailbox is the legacy form
 	notRead     = `e.flags NOT LIKE '%"read"%'`
+	isSpam      = `e.flags LIKE '%"spam"%'`
+	notSpam     = `e.flags NOT LIKE '%"spam"%'`
+	isPromotion = `e.flags LIKE '%"promotion"%'`
+	notPromo    = `e.flags NOT LIKE '%"promotion"%'`
 )
 
 // scope builds the FROM ... WHERE part of a listing for filters. ok is false
@@ -237,11 +245,17 @@ func scope(filters Filters) (from string, args []interface{}, ok bool) {
 	case FolderDrafts:
 		where = append(where, "e.mailbox = 'drafts'", notDeleted)
 	case FolderArchive:
-		where = append(where, isArchived, notDeleted)
+		where = append(where, isArchived, notDeleted, notSpam)
 	case FolderTrash:
 		where = append(where, isDeleted)
+	case FolderSpam:
+		where = append(where, isSpam, notDeleted)
+	case folderReceived:
+		where = append(where, "e.mailbox NOT IN ('sent', 'drafts')", notDeleted)
+	case FolderPromotions:
+		where = append(where, isPromotion, notSpam, notArchived, notDeleted)
 	default: // inbox
-		where = append(where, "e.mailbox NOT IN ('sent', 'drafts', 'archive')", notArchived, notDeleted)
+		where = append(where, "e.mailbox NOT IN ('sent', 'drafts', 'archive')", notArchived, notDeleted, notSpam, notPromo)
 	}
 
 	if filters.Unread {
@@ -514,6 +528,67 @@ func (r *Repository) Restore(ctx context.Context, id string) error {
 	}
 
 	return nil
+}
+
+// SetCategory files a message under the inbox (category ""), Spam
+// (FlagSpam) or Promotions (FlagPromotion), replacing whichever it had.
+// Moving it to the inbox also takes it out of the archive, as a reader who
+// says "not spam" expects to find it there.
+func (r *Repository) SetCategory(ctx context.Context, id, category string) error {
+	if category != "" && category != FlagSpam && category != FlagPromotion {
+		return fmt.Errorf("unknown category %q", category)
+	}
+	e, err := r.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	flags := []string{}
+	for _, f := range e.Flags {
+		if f == FlagSpam || f == FlagPromotion || (category == "" && f == "archived") {
+			continue
+		}
+		flags = append(flags, f)
+	}
+	if category != "" {
+		flags = append(flags, category)
+	}
+	return r.UpdateFlags(ctx, id, flags)
+}
+
+// FileFrom files the viewer's received mail whose sender matches under
+// category (see SetCategory), leaving trashed mail alone. match gets the
+// stored From header. An admin's own mail is their addresses' and mail no
+// one holds, not every account's. It returns how many messages moved.
+func (r *Repository) FileFrom(ctx context.Context, v Viewer, match func(sender string) bool, category string) (int, error) {
+	from, args, ok := scope(Filters{Viewer: v, Personal: v.All, Folder: folderReceived})
+	if !ok {
+		return 0, nil
+	}
+	rows, err := r.db.QueryContext(ctx, "SELECT e.id, e.sender "+from, args...)
+	if err != nil {
+		return 0, fmt.Errorf("failed to find mail from sender: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id, sender string
+		if err := rows.Scan(&id, &sender); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if match(sender) {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := r.SetCategory(ctx, id, category); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
 }
 
 // DecodeStoredHeaders rewrites senders, subjects and recipients that were

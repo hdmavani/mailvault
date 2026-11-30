@@ -80,7 +80,7 @@ func addressList(description string) map[string]any {
 // mcpTools lists every tool. Each one reaches the mail through the same
 // handlers and checks as the REST API.
 func (s *Server) mcpTools() []mcpTool {
-	folders := []string{email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash}
+	folders := []string{email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash, email.FolderSpam, email.FolderPromotions}
 	return []mcpTool{
 		{
 			name:        "whoami",
@@ -120,11 +120,11 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			name:        "update_email",
 			title:       "Update email",
-			description: "Mark a message read or unread, archive it, move it to trash, or restore it from archive or trash. Nothing is deleted for good.",
+			description: "Mark a message read or unread, archive it, move it to trash, restore it from archive or trash, or file it under spam, promotions or the inbox. Nothing is deleted for good.",
 			scope:       apitoken.ScopeModify,
 			schema: object([]string{"id", "action"}, map[string]any{
 				"id":     prop("string", "Message ID"),
-				"action": map[string]any{"type": "string", "enum": []string{"mark_read", "mark_unread", "archive", "trash", "restore"}},
+				"action": map[string]any{"type": "string", "enum": []string{"mark_read", "mark_unread", "archive", "trash", "restore", "spam", "promotion", "inbox"}},
 			}),
 			run: s.toolUpdate,
 		},
@@ -380,10 +380,13 @@ func (s *Server) toolUpdate(ctx context.Context, _ *user.User, args json.RawMess
 		"archive":     {http.MethodPost, s.handleArchiveEmail},
 		"trash":       {http.MethodDelete, s.handleDeleteEmail},
 		"restore":     {http.MethodPost, s.handleRestoreEmail},
+		"spam":        {http.MethodPost, s.handleFileEmail(email.FlagSpam)},
+		"promotion":   {http.MethodPost, s.handleFileEmail(email.FlagPromotion)},
+		"inbox":       {http.MethodPost, s.handleFileEmail("")},
 	}
 	act, ok := actions[a.Action]
 	if !ok {
-		return nil, toolError("action must be one of mark_read, mark_unread, archive, trash, restore")
+		return nil, toolError("action must be one of mark_read, mark_unread, archive, trash, restore, spam, promotion, inbox")
 	}
 	if a.ID == "" {
 		return nil, toolError("id is required")

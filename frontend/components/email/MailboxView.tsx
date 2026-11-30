@@ -28,6 +28,8 @@ const titles: Record<Folder, string> = {
   drafts: "Drafts",
   archive: "Archive",
   trash: "Trash",
+  spam: "Spam",
+  promotions: "Promotions",
 };
 
 const confirmations: Record<EmailAction, string> = {
@@ -35,6 +37,8 @@ const confirmations: Record<EmailAction, string> = {
   delete: "Moved to Trash",
   restore: "Restored",
   destroy: "Deleted forever",
+  spam: "Moved to Spam",
+  inbox: "Moved to Inbox",
 };
 
 export function MailboxView({ folder }: { folder: Folder }) {
@@ -217,6 +221,8 @@ export function MailboxView({ folder }: { folder: Folder }) {
       if (action === "delete") await MailServiceAPI.deleteEmail(id);
       if (action === "restore") await MailServiceAPI.restoreEmail(id);
       if (action === "destroy") await MailServiceAPI.deleteEmailPermanently(id);
+      if (action === "spam") await MailServiceAPI.fileEmail(id, "spam");
+      if (action === "inbox") await MailServiceAPI.fileEmail(id, "inbox");
       toast({ title: confirmations[action] });
       notifyUnreadChanged();
     } catch (err) {

@@ -17,6 +17,8 @@ type Headers struct {
 	To        []string // Combined To and Cc
 	Subject   string
 	Date      time.Time
+	// Every header field, for filing the message (internal/filter)
+	Header mail.Header
 }
 
 // ParseHeaders extracts headers from an .eml file
@@ -35,7 +37,7 @@ func ParseHeaders(emlPath string) (*Headers, error) {
 		return nil, fmt.Errorf("failed to parse email: %w", err)
 	}
 
-	headers := &Headers{}
+	headers := &Headers{Header: msg.Header}
 
 	// Extract Message-ID
 	headers.MessageID = msg.Header.Get("Message-ID")

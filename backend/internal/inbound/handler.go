@@ -32,7 +32,12 @@ type Handler struct {
 	parseHeaders func(string) (*parser.Headers, error)
 	hmacVerifier *security.HMACVerifier
 	ownerOf      OwnerFunc
+	classify     ClassifyFunc
 }
+
+// ClassifyFunc returns the flags a new message gets for the account that
+// will read it (internal/filter: spam, promotion), nil for the inbox
+type ClassifyFunc func(ctx context.Context, ownerID string, h *parser.Headers) []string
 
 // NewHandler creates a new inbound email handler
 func NewHandler(
@@ -44,6 +49,7 @@ func NewHandler(
 	parseHeaders func(string) (*parser.Headers, error),
 	hmacVerifier *security.HMACVerifier,
 	ownerOf OwnerFunc,
+	classify ClassifyFunc,
 ) *Handler {
 	return &Handler{
 		config:       cfg,
@@ -54,6 +60,7 @@ func NewHandler(
 		parseHeaders: parseHeaders,
 		hmacVerifier: hmacVerifier,
 		ownerOf:      ownerOf,
+		classify:     classify,
 	}
 }
 
@@ -203,6 +210,9 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		emailRecord.Sender = headers.From
 		emailRecord.Recipients = headers.To
 		emailRecord.Subject = headers.Subject
+		if h.classify != nil {
+			emailRecord.Flags = append(emailRecord.Flags, h.classify(ctx, ownerID, headers)...)
+		}
 		// ReceivedAt stays the arrival time. The sender's Date header is
 		// theirs to set (a future date would pin a message to the top); it
 		// stays in the .eml for anyone who wants it.

@@ -17,7 +17,9 @@ import {
     Plus,
     Send,
     Settings,
+    ShieldAlert,
     Sun,
+    Tag,
     Trash2,
     type LucideIcon,
 } from "lucide-react"
@@ -38,9 +40,11 @@ import { NewInboxDialog } from "@/components/layout/NewInboxDialog"
 
 const folders = [
     { href: "/", label: "Inbox", icon: Inbox },
+    { href: "/promotions", label: "Promotions", icon: Tag },
     { href: "/sent", label: "Sent", icon: Send },
     { href: "/drafts", label: "Drafts", icon: FileText },
     { href: "/archive", label: "Archive", icon: Archive },
+    { href: "/spam", label: "Spam", icon: ShieldAlert },
     { href: "/trash", label: "Trash", icon: Trash2 },
 ]
 

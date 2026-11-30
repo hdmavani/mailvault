@@ -15,6 +15,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/filter"
 	httpserver "github.com/hdmavani/mailvault/internal/http"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
@@ -111,6 +112,9 @@ func main() {
 	// Initialize template repository
 	templateRepo := templates.NewRepository(database)
 
+	// Senders each account blocked (their mail is filed under Spam)
+	blocklist := filter.NewBlocklist(database)
+
 	// Without an admin nobody can manage accounts; say how to create one
 	if admins, err := userRepo.CountActiveAdmins(context.Background()); err == nil && admins == 0 {
 		log.Warn("no active admin account; create one with: create-admin -username <name> -password <password>")
@@ -155,7 +159,7 @@ func main() {
 	}
 
 	// Create HTTP server
-	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, blocklist, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
 
 	// Start HTTP server in goroutine
 	serverErr := make(chan error, 1)

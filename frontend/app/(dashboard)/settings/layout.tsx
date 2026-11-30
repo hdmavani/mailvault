@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Download, FileText, Globe, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
+import { Ban, Bot, Download, FileText, Globe, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
 import { useAuth } from "@/lib/context/AuthContext";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +23,7 @@ const groups: { label: string; pages: Page[] }[] = [
         pages: [
             { key: "account", href: "/settings", label: "Account", icon: UserRound, title: "Account", description: "Your addresses, profile and password." },
             { key: "templates", href: "/settings/templates", label: "Templates", icon: FileText, title: "Templates", description: "Saved replies you can drop into any message." },
+            { key: "blocked", href: "/settings/blocked", label: "Blocked senders", icon: Ban, title: "Blocked senders", description: "Senders whose mail goes to Spam instead of your inbox." },
             { key: "agents", href: "/settings/agents", label: "Agent access", icon: Bot, title: "Agent access", description: "Tokens that let AI agents and scripts read and send your mail." },
         ],
     },
