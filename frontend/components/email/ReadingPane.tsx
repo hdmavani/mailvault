@@ -9,7 +9,6 @@ import {
     Download,
     Mail,
     MailOpen,
-    MoreHorizontal,
     Paperclip,
     Pencil,
     Reply,
@@ -23,7 +22,6 @@ import { Avatar } from "@/components/ui/Avatar"
 import { Button } from "@/components/ui/Button"
 import { Skeleton } from "@/components/ui/Skeleton"
 import { EmptyState } from "@/components/ui/EmptyState"
-import { Menu, MenuItem } from "@/components/ui/Menu"
 import { useCompose } from "@/lib/context/ComposeContext"
 import { useToast } from "@/components/ui/Toast"
 import { MessageBody } from "./MessageBody"
@@ -103,6 +101,10 @@ function downloadAttachment(att: Attachment) {
 function attachmentSize(att: Attachment) {
     return typeof att.content === "string" ? att.content.length : att.content.byteLength
 }
+
+// Reply (or Edit draft) leads in the brand color; delete is red
+const primaryAction = "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand"
+const dangerAction = "text-destructive hover:bg-destructive/10 hover:text-destructive"
 
 export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggleRead }: ReadingPaneProps) {
     const [message, setMessage] = useState<LoadedMessage | null>(null)
@@ -241,66 +243,85 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                     <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={onClose} aria-label="Back to list">
                         <ArrowLeft />
                     </Button>
+                    {/* The main action, in the brand color */}
                     {folder === "drafts" && (
-                        <Button variant="ghost" size="sm" onClick={editDraft}>
+                        <Button variant="ghost" size="sm" onClick={editDraft} className={primaryAction}>
                             <Pencil />
                             Edit draft
                         </Button>
                     )}
                     {folder !== "trash" && folder !== "drafts" && (
-                        <Button variant="ghost" size="sm" onClick={reply}>
+                        <Button variant="ghost" size="sm" onClick={reply} className={primaryAction}>
                             <Reply />
                             Reply
                         </Button>
                     )}
+                    {/* Filing actions, grouped; each takes its own color on hover */}
                     {folder !== "sent" && folder !== "drafts" && (
-                        <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            onClick={() => onToggleRead(email.id, !read)}
-                            title={read ? "Mark as unread" : "Mark as read"}
-                            aria-label={read ? "Mark as unread" : "Mark as read"}
-                        >
-                            {read ? <Mail /> : <MailOpen />}
-                        </Button>
+                        <div className="ml-1.5 flex items-center rounded-md border p-0.5">
+                            <Button
+                                variant="ghost"
+                                size="icon-sm"
+                                onClick={() => onToggleRead(email.id, !read)}
+                                title={read ? "Mark as unread" : "Mark as read"}
+                                aria-label={read ? "Mark as unread" : "Mark as read"}
+                                className="h-7 w-7 text-muted-foreground hover:bg-brand/10 hover:text-brand"
+                            >
+                                {read ? <Mail /> : <MailOpen />}
+                            </Button>
+                            {folder === "inbox" && (
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    onClick={act("archive")}
+                                    title="Archive"
+                                    aria-label="Archive"
+                                    className="h-7 w-7 text-muted-foreground hover:bg-success/10 hover:text-success"
+                                >
+                                    <Archive />
+                                </Button>
+                            )}
+                            {(folder === "archive" || folder === "trash") && (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={act("restore")}
+                                    title={folder === "trash" ? "Restore" : "Move to inbox"}
+                                    className="h-7 text-muted-foreground hover:bg-success/10 hover:text-success"
+                                >
+                                    <Undo2 />
+                                    {folder === "trash" ? "Restore" : "Move to inbox"}
+                                </Button>
+                            )}
+                        </div>
                     )}
-                    {folder === "inbox" && (
-                        <Button variant="ghost" size="icon-sm" onClick={act("archive")} title="Archive" aria-label="Archive">
-                            <Archive />
-                        </Button>
-                    )}
-                    {(folder === "archive" || folder === "trash") && (
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={act("restore")}
-                            title={folder === "trash" ? "Restore" : "Move to inbox"}
-                        >
-                            <Undo2 />
-                            {folder === "trash" ? "Restore" : "Move to inbox"}
-                        </Button>
-                    )}
+                </div>
+
+                {/* Download, then delete on its own past a divider so it isn't hit by mistake */}
+                <div className="flex items-center gap-1">
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={download}
+                        title="Download .eml"
+                        aria-label="Download .eml"
+                        className="text-muted-foreground hover:text-foreground"
+                    >
+                        <Download />
+                    </Button>
+                    <span className="mx-1 h-5 w-px bg-border" aria-hidden />
                     {folder === "trash" ? (
-                        <Button variant="ghost" size="sm" onClick={act("destroy")} className="text-destructive hover:bg-destructive/10 hover:text-destructive">
+                        <Button variant="ghost" size="sm" onClick={act("destroy")} className={dangerAction}>
                             <Trash2 />
                             Delete forever
                         </Button>
                     ) : (
-                        <Button variant="ghost" size="icon-sm" onClick={act("delete")} title="Delete" aria-label="Delete">
+                        <Button variant="ghost" size="sm" onClick={act("delete")} title="Move to trash" className={dangerAction}>
                             <Trash2 />
+                            <span className="hidden sm:inline">Delete</span>
                         </Button>
                     )}
                 </div>
-
-                <Menu
-                    trigger={
-                        <Button variant="ghost" size="icon-sm" aria-label="More actions">
-                            <MoreHorizontal />
-                        </Button>
-                    }
-                >
-                    <MenuItem icon={Download} onSelect={download}>Download .eml</MenuItem>
-                </Menu>
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto">

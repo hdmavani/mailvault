@@ -5,9 +5,11 @@ import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import {
     Archive,
+    ChevronRight,
     ChevronsUpDown,
     FileText,
     Inbox,
+    Layers,
     LogOut,
     Monitor,
     Moon,
@@ -15,7 +17,6 @@ import {
     Plus,
     Send,
     Settings,
-    ShieldCheck,
     Sun,
     Trash2,
     type LucideIcon,
@@ -143,55 +144,86 @@ function NavItem({
     )
 }
 
-function DomainItem({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+const rowClass = (active: boolean) =>
+    cn(
+        "group flex w-full items-center gap-2.5 rounded-md px-2 text-left text-[13px] transition-colors",
+        active
+            ? "bg-foreground/[0.08] font-medium text-foreground"
+            : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
+    )
+
+function UnreadPill({ count }: { count: number }) {
+    if (count <= 0) return null
     return (
-        <button
-            type="button"
-            onClick={onClick}
-            className={cn(
-                "flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-left text-[13px] transition-colors",
-                active
-                    ? "bg-foreground/[0.08] font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
-            )}
+        <span
+            className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full bg-brand/15 px-1.5 text-[11px] font-semibold tabular-nums text-brand"
+            aria-label={`${count} unread`}
         >
-            <span className="flex w-4 justify-center">
-                <span className={cn("h-1.5 w-1.5 rounded-full", active ? "bg-brand" : "bg-muted-foreground/40")} />
-            </span>
-            <span className="truncate">{label}</span>
+            {formatNumber(count)}
+        </span>
+    )
+}
+
+// A domain: a tile with its initial (one color per domain), the name, and a
+// chevron when it has inboxes to open. Closed domains show their unread total.
+function DomainItem({
+    name,
+    active,
+    open,
+    expandable,
+    unread,
+    onClick,
+}: {
+    name: string
+    active: boolean
+    open: boolean
+    expandable: boolean
+    unread: number
+    onClick: () => void
+}) {
+    return (
+        <button type="button" onClick={onClick} aria-expanded={expandable ? open : undefined} className={cn(rowClass(active), "h-8")}>
+            <Avatar fallback={name.charAt(0)} seed={name} className="h-5 w-5 rounded-[5px] text-[10px] font-semibold" />
+            <span className="min-w-0 flex-1 truncate">{name}</span>
+            {!open && <UnreadPill count={unread} />}
+            {expandable && (
+                <ChevronRight
+                    className={cn(
+                        "h-3.5 w-3.5 shrink-0 text-muted-foreground/70 transition-transform",
+                        open && "rotate-90",
+                        !open && unread > 0 && "hidden"
+                    )}
+                />
+            )}
         </button>
     )
 }
 
-// One address under its domain. An address no account holds shows a shield:
-// admins manage it.
+// One address under its domain. Admins see who reads it: that account's
+// initial, or a dashed circle when no one holds it (then admins read it).
 function InboxItem({ inbox, active, showOwner, onClick }: { inbox: InboxInfo; active: boolean; showOwner: boolean; onClick: () => void }) {
     const local = inbox.address.slice(0, inbox.address.lastIndexOf("@"))
     const unassigned = inbox.user_id === ""
     const title = !showOwner
         ? inbox.address
         : unassigned
-            ? `${inbox.address}: no one holds it, so admins manage it`
+            ? `${inbox.address}: no one holds it, so admins read it`
             : `${inbox.address}: read by ${inbox.username || "an account"}`
     return (
-        <button
-            type="button"
-            onClick={onClick}
-            title={title}
-            className={cn(
-                "flex h-7 w-full items-center gap-2 rounded-md pl-8 pr-2 text-left text-[13px] transition-colors",
-                active
-                    ? "bg-foreground/[0.08] font-medium text-foreground"
-                    : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
-            )}
-        >
+        <button type="button" onClick={onClick} title={title} className={cn(rowClass(active), "h-7 gap-2")}>
             <span className="min-w-0 flex-1 truncate">{local}</span>
-            {showOwner && unassigned && <ShieldCheck className="h-3.5 w-3.5 shrink-0 opacity-60" aria-label="Managed by admins" />}
-            {inbox.unread > 0 && (
-                <span className="flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-brand/15 px-1.5 text-[11px] font-semibold tabular-nums text-brand" aria-label={`${inbox.unread} unread`}>
-                    {formatNumber(inbox.unread)}
-                </span>
-            )}
+            <UnreadPill count={inbox.unread} />
+            {showOwner &&
+                (unassigned ? (
+                    <span className="h-4 w-4 shrink-0 rounded-full border border-dashed border-muted-foreground/50" aria-label="No one holds it" />
+                ) : (
+                    <Avatar
+                        fallback={(inbox.username || "?").charAt(0)}
+                        seed={inbox.username}
+                        className="h-4 w-4 text-[9px]"
+                        aria-label={`Read by ${inbox.username}`}
+                    />
+                ))}
         </button>
     )
 }
@@ -304,22 +336,32 @@ export function Sidebar() {
 
                 {domains.length > 0 && (domains.length > 1 || inboxes.length > 0 || isAdmin) && (
                     <div>
-                        <p className="px-2 pb-1.5 text-xs text-muted-foreground">Domains</p>
+                        <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80">Domains</p>
                         <div className="space-y-0.5">
                             {domains.length > 1 && (
-                                <DomainItem label="All domains" active={!currentDomain} onClick={() => pickDomain(null)} />
+                                <button type="button" onClick={() => pickDomain(null)} className={cn(rowClass(!currentDomain), "h-8")}>
+                                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-foreground/[0.06]">
+                                        <Layers className={cn("h-3 w-3", !currentDomain && "text-brand")} />
+                                    </span>
+                                    <span className="flex-1">All domains</span>
+                                </button>
                             )}
                             {domains.map((d) => {
                                 const own = inboxes.filter((b) => b.domain === d.name)
+                                const open = expanded(d)
                                 return (
-                                    <div key={d.id} className="space-y-0.5">
+                                    <div key={d.id}>
                                         <DomainItem
-                                            label={d.name}
+                                            name={d.name}
                                             active={currentDomain?.id === d.id && !currentInbox}
+                                            open={open}
+                                            expandable={own.length > 0 || isAdmin}
+                                            unread={own.reduce((n, b) => n + b.unread, 0)}
                                             onClick={() => pickDomain(d)}
                                         />
-                                        {expanded(d) && (
-                                            <>
+                                        {open && (own.length > 0 || isAdmin) && (
+                                            // Inboxes hang off a guide line under the domain's tile
+                                            <div className="mb-1 ml-[17px] mt-0.5 space-y-0.5 border-l pl-2 animate-fade-in">
                                                 {own.map((b) => (
                                                     <InboxItem
                                                         key={b.address}
@@ -333,13 +375,13 @@ export function Sidebar() {
                                                     <button
                                                         type="button"
                                                         onClick={() => setNewInboxFor(d)}
-                                                        className="flex h-7 w-full items-center gap-2 rounded-md pl-8 pr-2 text-left text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                                                        className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-muted-foreground/80 transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
                                                     >
                                                         <Plus className="h-3.5 w-3.5" />
                                                         New inbox
                                                     </button>
                                                 )}
-                                            </>
+                                            </div>
                                         )}
                                     </div>
                                 )

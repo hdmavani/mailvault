@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronDown, ChevronUp, Loader2, Maximize2, Minus, Paperclip, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Loader2, Maximize2, Minus, Paperclip, Send, Trash2, X } from "lucide-react";
 
 import { useAuth } from "@/lib/context/AuthContext";
 import { useDomain } from "@/lib/context/DomainContext";
@@ -71,6 +71,10 @@ function readableError(err: unknown): string {
 const recipientCount = (field: string) => field.split(",").filter((part) => part.trim()).length;
 
 const fieldClass = "w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground/70";
+// The From control: a bordered field so it reads as something to pick
+const fromBox =
+    "relative flex min-w-0 max-w-full items-center rounded-md border bg-foreground/[0.03] text-sm transition-colors focus-within:border-brand/60 hover:bg-foreground/[0.05]";
+const chipButton = "rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground";
 
 export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: ComposeModalProps) {
     const { me, isAdmin } = useAuth();
@@ -82,7 +86,10 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
     const [to, setTo] = useState("");
     const [cc, setCc] = useState("");
     const [bcc, setBcc] = useState("");
-    const [showCopies, setShowCopies] = useState(false);
+    const [showCc, setShowCc] = useState(false);
+    const [showBcc, setShowBcc] = useState(false);
+    // Admins pick From freely; existing inboxes are offered as suggestions
+    const [knownInboxes, setKnownInboxes] = useState<string[]>([]);
     const [subject, setSubject] = useState("");
     const [attachments, setAttachments] = useState<File[]>([]);
     const [fromMailbox, setFromMailbox] = useState("");
@@ -129,6 +136,11 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
         setAttachments([]);
         setShowAdvanced(false);
         setDraftSaved(false);
+        if (isAdmin) {
+            MailServiceAPI.listInboxes()
+                .then((list) => setKnownInboxes(list.map((b) => b.address.toLowerCase())))
+                .catch(() => {}); // Suggestions only; typing any name still works
+        }
 
         const domainFor = (address: string) => {
             const name = address.split("@")[1]?.toLowerCase();
@@ -142,7 +154,8 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
             setTo(draftContext.to);
             setCc(draftContext.cc ?? "");
             setBcc(draftContext.bcc ?? "");
-            setShowCopies(!!(draftContext.cc || draftContext.bcc));
+            setShowCc(!!draftContext.cc);
+            setShowBcc(!!draftContext.bcc);
             setSubject(draftContext.subject);
             setInReplyTo(draftContext.inReplyTo ?? "");
             html = sanitizeEmailFragment(draftContext.body) || html;
@@ -152,7 +165,8 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
             setTo(replyContext.sender);
             setCc("");
             setBcc("");
-            setShowCopies(false);
+            setShowCc(false);
+            setShowBcc(false);
             setSubject(/^re:/i.test(replyContext.subject) ? replyContext.subject : `Re: ${replyContext.subject}`);
             setInReplyTo(replyContext.messageId);
             html = quoteFor(replyContext);
@@ -164,7 +178,8 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
             setTo("");
             setCc("");
             setBcc("");
-            setShowCopies(false);
+            setShowCc(false);
+            setShowBcc(false);
             setSubject("");
             setInReplyTo("");
         }
@@ -372,33 +387,51 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                     <div className="flex items-center gap-3 py-2">
                         <span className="w-14 shrink-0 text-[13px] text-muted-foreground">From</span>
                         {!isAdmin && myAddresses.length > 0 ? (
-                            <select
-                                className="min-w-0 flex-1 cursor-pointer bg-transparent text-sm outline-none"
-                                value={myAddress}
-                                onChange={(e) => pickMyAddress(e.target.value)}
-                                aria-label="Send from"
-                            >
-                                {myAddresses.map((a) => (
-                                    <option key={a} value={a}>{a}</option>
-                                ))}
-                            </select>
+                            <div className={fromBox}>
+                                <select
+                                    className="min-w-0 flex-1 cursor-pointer appearance-none bg-transparent py-1 pl-2.5 pr-7 outline-none"
+                                    value={myAddress}
+                                    onChange={(e) => pickMyAddress(e.target.value)}
+                                    aria-label="Send from"
+                                    disabled={myAddresses.length === 1}
+                                >
+                                    {myAddresses.map((a) => (
+                                        <option key={a} value={a}>{a}</option>
+                                    ))}
+                                </select>
+                                {myAddresses.length > 1 && <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground" />}
+                            </div>
                         ) : !isAdmin ? (
                             <p className="text-[13px] text-muted-foreground">
                                 You don&apos;t have an address yet. Ask an administrator to add one.
                             </p>
                         ) : sendingDomains.length > 0 ? (
-                            <div className="flex min-w-0 flex-1 items-center gap-1 text-sm">
+                            // One field that reads as an address: the name grows with what's typed
+                            <div className={fromBox}>
                                 <input
-                                    className={cn(fieldClass, "w-28 min-w-0 flex-none")}
+                                    className="bg-transparent py-1 pl-2.5 pr-1 outline-none placeholder:text-muted-foreground/60 [&::-webkit-calendar-picker-indicator]:hidden"
+                                    // Width includes the padding, so add it to the text's width
+                                    style={{ width: `calc(${Math.max(fromMailbox.length, 4) + 0.5}ch + 0.875rem)` }}
                                     value={fromMailbox}
-                                    onChange={(e) => setFromMailbox(e.target.value)}
+                                    onChange={(e) => setFromMailbox(e.target.value.replace(/\s|@/g, ""))}
                                     placeholder="name"
                                     aria-label="Sender name"
+                                    list="compose-from-inboxes"
+                                    autoCapitalize="none"
+                                    autoCorrect="off"
+                                    spellCheck={false}
                                     required
                                 />
+                                <datalist id="compose-from-inboxes">
+                                    {knownInboxes
+                                        .filter((a) => a.endsWith("@" + (fromDomain?.name ?? "").toLowerCase()))
+                                        .map((a) => (
+                                            <option key={a} value={a.slice(0, a.lastIndexOf("@"))} />
+                                        ))}
+                                </datalist>
                                 <span className="text-muted-foreground">@</span>
                                 <select
-                                    className="min-w-0 flex-1 cursor-pointer bg-transparent text-sm outline-none"
+                                    className="min-w-0 cursor-pointer appearance-none bg-transparent py-1 pl-0.5 pr-7 outline-none"
                                     value={fromDomainId}
                                     onChange={(e) => setFromDomainId(e.target.value)}
                                     aria-label="Sending domain"
@@ -407,6 +440,7 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                                         <option key={d.id} value={d.id}>{d.name}{canSend(d) ? "" : " (internal only)"}</option>
                                     ))}
                                 </select>
+                                <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-muted-foreground" />
                             </div>
                         ) : (
                             <p className="text-[13px] text-muted-foreground">
@@ -437,18 +471,20 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                             autoFocus={!replyContext}
                             required
                         />
-                        {!showCopies && (
-                            <button
-                                type="button"
-                                onClick={() => setShowCopies(true)}
-                                className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
-                            >
-                                Cc Bcc
-                            </button>
-                        )}
+                        <div className="flex shrink-0 items-center gap-0.5">
+                            {!showCc && (
+                                <button type="button" onClick={() => setShowCc(true)} className={chipButton}>
+                                    Cc
+                                </button>
+                            )}
+                            {!showBcc && (
+                                <button type="button" onClick={() => setShowBcc(true)} className={chipButton}>
+                                    Bcc
+                                </button>
+                            )}
+                        </div>
                     </div>
-                    {showCopies && (
-                        <>
+                    {showCc && (
                             <div className="flex items-center gap-3 py-2">
                                 <label htmlFor="compose-cc" className="w-14 shrink-0 text-[13px] text-muted-foreground">Cc</label>
                                 <input
@@ -463,6 +499,8 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                                     autoFocus
                                 />
                             </div>
+                    )}
+                    {showBcc && (
                             <div className="flex items-center gap-3 py-2">
                                 <label htmlFor="compose-bcc" className="w-14 shrink-0 text-[13px] text-muted-foreground">Bcc</label>
                                 <input
@@ -474,9 +512,9 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                                     className={fieldClass}
                                     value={bcc}
                                     onChange={(e) => setBcc(e.target.value)}
+                                    autoFocus
                                 />
                             </div>
-                        </>
                     )}
                     <div className="flex items-center gap-3 py-2">
                         <label htmlFor="compose-subject" className="w-14 shrink-0 text-[13px] text-muted-foreground">Subject</label>
@@ -489,7 +527,7 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                         <button
                             type="button"
                             onClick={() => setShowAdvanced((s) => !s)}
-                            className="flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground hover:text-foreground"
+                            className={cn(chipButton, "flex items-center gap-0.5")}
                         >
                             Advanced {showAdvanced ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                         </button>
@@ -545,10 +583,11 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                 {/* Toolbar */}
                 <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-t px-2.5">
                     <div className="flex items-center gap-2">
-                        <Button type="submit" disabled={isSending || !canCompose} className="px-4">
-                            {isSending && <Loader2 className="animate-spin" />}
+                        <Button type="submit" disabled={isSending || !canCompose} className="bg-brand px-4 text-white hover:bg-brand/90">
+                            {isSending ? <Loader2 className="animate-spin" /> : <Send />}
                             {isSending ? "Sending" : "Send"}
                         </Button>
+                        <span className="h-5 w-px bg-border" aria-hidden />
                         <div className="flex items-center">
                             {/* A phone's toolbar has no room for formatting next to Save draft */}
                             <div className="hidden sm:block">
@@ -578,7 +617,14 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                             {isSavingDraft ? <Loader2 className="animate-spin" /> : draftSaved && <Check />}
                             {draftSaved ? "Saved" : "Save draft"}
                         </Button>
-                        <Button variant="ghost" size="icon-sm" onClick={onClose} title="Discard" aria-label="Discard">
+                        <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={onClose}
+                            title="Discard"
+                            aria-label="Discard"
+                            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        >
                             <Trash2 />
                         </Button>
                     </div>
