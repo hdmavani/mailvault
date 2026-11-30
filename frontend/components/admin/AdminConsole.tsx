@@ -7,7 +7,7 @@ import { errorMessage, formatNumber } from "@/lib/format";
 import { useAuth } from "@/lib/context/AuthContext";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { FormMessage } from "@/components/ui/Field";
-import { PageHeader, StatGroup, StatTile } from "@/components/ui/Layout";
+import { StatGroup, StatTile } from "@/components/ui/Layout";
 import { UsersPanel } from "./UsersPanel";
 
 interface AdminData {
@@ -43,7 +43,7 @@ export function AdminConsole() {
 
     if (!isAdmin) {
         return (
-            <div className="flex h-full items-center justify-center">
+            <div className="flex justify-center py-16">
                 <EmptyState icon={ShieldOff} title="Administrators only" description="Your account doesn't have access to this page." />
             </div>
         );
@@ -53,14 +53,9 @@ export function AdminConsole() {
     const addresses = data?.users.reduce((sum, u) => sum + u.mailboxes.length, 0) ?? 0;
 
     return (
-        <div className="h-full overflow-y-auto">
-            <div className="mx-auto max-w-5xl px-5 py-8 md:px-10 md:py-10">
-                <PageHeader
-                    title="Admin"
-                    description="Create accounts and give each one the addresses it reads. Administrators read every mailbox."
-                />
-
-                <div className="mt-6">
+        // Shown inside the settings layout, which gives the page its title
+        <div>
+                <div>
                     <StatGroup>
                     <StatTile
                         label="Accounts"
@@ -88,7 +83,6 @@ export function AdminConsole() {
                         />
                     )}
                 </div>
-            </div>
         </div>
     );
 }

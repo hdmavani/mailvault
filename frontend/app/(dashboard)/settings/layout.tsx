@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Download, FileText, Globe, UserRound, type LucideIcon } from "lucide-react";
+import { Bot, Download, FileText, Globe, ShieldCheck, UserRound, type LucideIcon } from "lucide-react";
 import { useAuth } from "@/lib/context/AuthContext";
 import { cn } from "@/lib/utils";
 
@@ -29,6 +29,7 @@ const groups: { label: string; pages: Page[] }[] = [
     {
         label: "Server",
         pages: [
+            { key: "admin", href: "/settings/admin", label: "Accounts", icon: ShieldCheck, title: "Accounts", description: "Create accounts and give each one the addresses it reads. Administrators read every mailbox.", admin: true },
             { key: "domains", href: "/settings/domains", label: "Domains", icon: Globe, title: "Domains", description: "The domains this server receives mail for, and how each one sends.", admin: true },
             { key: "import", href: "/settings/import", label: "Import mail", icon: Download, title: "Import mail", description: "Bring in mail from Resend or from .eml files into any inbox.", admin: true },
         ],

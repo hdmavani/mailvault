@@ -171,7 +171,7 @@ From here, the rest happens in the dashboard with the operator's own accounts. T
    from their email provider. They should verify the domain with that provider first and add its
    `include:` to the existing SPF record, not add a second SPF record.
 5. **Inboxes and people:** in the sidebar, **+ New inbox** under the domain creates an address, for
-   a user or for no one (then admins read it). People are added under **Admin**.
+   a user or for no one (then admins read it). People are added under **Settings → Accounts**.
 
 If the operator wants you to add the domain for them, use the API with the admin password; see
 [DEPLOY.md, Step 7](./DEPLOY.md#7-add-the-mail-domain). Don't handle the Cloudflare token or the SMTP

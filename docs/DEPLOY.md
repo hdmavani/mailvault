@@ -354,7 +354,7 @@ domain shows **Sends via SMTP relay** instead of **Internal mail only**.
 1. Send a message from an outside mailbox to any address at `$MAIL_DOMAIN`.
 2. `sudo journalctl -u maild -n 20` shows an `inbound email received` entry, and a new `.eml`
    file appears under `/var/lib/mailservice/mailstore/$MAIL_DOMAIN/`.
-3. The admin sees it in the dashboard. Assign addresses to users under **Admin** so they can read them.
+3. The admin sees it in the dashboard. Assign addresses to users under **Settings → Accounts** so they can read them.
 4. If nothing arrives, run `npx wrangler tail` in the Worker folder and see
    [TROUBLESHOOTING-API.md](./TROUBLESHOOTING-API.md) and [DEBUGGING_DROPPED_EMAILS.md](./DEBUGGING_DROPPED_EMAILS.md).
 5. Reply to it from the dashboard: the reply reaches the outside mailbox through the SMTP provider (Step 10).

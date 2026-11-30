@@ -205,6 +205,7 @@ const themes: { value: Theme; label: string; icon: LucideIcon }[] = [
 function AccountMenu() {
     const { me, signOut } = useAuth()
     const { theme, setTheme } = useTheme()
+    const router = useRouter()
 
     return (
         <Menu
@@ -247,6 +248,7 @@ function AccountMenu() {
                 ))}
             </div>
             <MenuSeparator />
+            <MenuItem icon={Settings} onSelect={() => router.push("/settings")}>Settings</MenuItem>
             <MenuItem icon={LogOut} onSelect={signOut}>Sign out</MenuItem>
         </Menu>
     )
@@ -359,13 +361,7 @@ export function Sidebar() {
             />
 
             <div className="space-y-0.5 p-3">
-                <NavItem href="/settings" label="Settings" icon={Settings} active={pathname.startsWith("/settings")} />
-                {isAdmin && (
-                    <NavItem href="/admin" label="Admin" icon={ShieldCheck} active={pathname.startsWith("/admin")} />
-                )}
-                <div className="pt-1.5">
-                    <AccountMenu />
-                </div>
+                <AccountMenu />
             </div>
         </div>
     )

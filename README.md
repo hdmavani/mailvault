@@ -126,7 +126,7 @@ npm run dev            # http://localhost:3000, proxies /api to maild on :9876 (
 ```
 
 ### User Management
-Create the first admin from the command line; everything after that happens in the dashboard: domains under **Settings → Domains**, accounts and their addresses under **Admin**.
+Create the first admin from the command line; everything after that happens in the dashboard: domains under **Settings → Domains**, accounts and their addresses under **Settings → Accounts**.
 ```bash
 cd backend/
 go build -o create-admin ./cmd/create-admin
