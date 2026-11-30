@@ -5,13 +5,18 @@ import PostalMime, { type Address, type Attachment, type Email as ParsedEmail } 
 import {
     Archive,
     ArrowLeft,
+    Ban,
     ChevronDown,
     Download,
+    FileCode2,
+    Inbox,
     Mail,
     MailOpen,
     Paperclip,
     Pencil,
     Reply,
+    ShieldAlert,
+    ShieldCheck,
     Trash2,
     Undo2,
 } from "lucide-react"
@@ -26,9 +31,11 @@ import { useCompose } from "@/lib/context/ComposeContext"
 import { useToast } from "@/components/ui/Toast"
 import { MessageBody } from "./MessageBody"
 import { HeaderDetails } from "./HeaderDetails"
+import { OriginalDialog } from "./OriginalDialog"
+import { BlockSenderDialog } from "./BlockSenderDialog"
 import { cn } from "@/lib/utils"
 
-export type EmailAction = "archive" | "delete" | "restore" | "destroy"
+export type EmailAction = "archive" | "delete" | "restore" | "destroy" | "spam" | "inbox"
 
 interface ReadingPaneProps {
     emailId: string | null
@@ -42,6 +49,7 @@ interface ReadingPaneProps {
 interface LoadedMessage {
     email: Email
     parsed: ParsedEmail
+    raw: ArrayBuffer // the stored .eml, for View original
     html?: string
     attachments: Attachment[]
 }
@@ -114,12 +122,16 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
     const [translatedSubject, setTranslatedSubject] = useState<string | null>(null)
     // Full header fields (Cc, Bcc, Reply-To, Message-ID…) are hidden until asked for
     const [showDetails, setShowDetails] = useState(false)
+    const [showOriginal, setShowOriginal] = useState(false)
+    const [blocking, setBlocking] = useState(false)
     const { openCompose, openDraft } = useCompose()
     const toast = useToast()
 
     useEffect(() => {
         setTranslatedSubject(null)
         setShowDetails(false)
+        setShowOriginal(false)
+        setBlocking(false)
         if (!emailId) {
             setMessage(null)
             return
@@ -132,7 +144,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
         Promise.all([MailServiceAPI.getEmail(emailId), MailServiceAPI.getRawEmail(emailId)])
             .then(async ([email, raw]) => {
                 const parsed = await new PostalMime().parse(raw)
-                if (!cancelled) setMessage({ email, parsed, ...inlineImages(parsed) })
+                if (!cancelled) setMessage({ email, parsed, raw, ...inlineImages(parsed) })
             })
             .catch((err) => {
                 if (!cancelled) setError(errorMessage(err))
@@ -269,7 +281,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                             >
                                 {read ? <Mail /> : <MailOpen />}
                             </Button>
-                            {folder === "inbox" && (
+                            {(folder === "inbox" || folder === "promotions") && (
                                 <Button
                                     variant="ghost"
                                     size="icon-sm"
@@ -279,6 +291,42 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                                     className="h-7 w-7 text-muted-foreground hover:bg-success/10 hover:text-success"
                                 >
                                     <Archive />
+                                </Button>
+                            )}
+                            {folder === "promotions" && (
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    onClick={act("inbox")}
+                                    title="Not a promotion: move to inbox"
+                                    aria-label="Move to inbox"
+                                    className="h-7 w-7 text-muted-foreground hover:bg-brand/10 hover:text-brand"
+                                >
+                                    <Inbox />
+                                </Button>
+                            )}
+                            {(folder === "inbox" || folder === "promotions" || folder === "archive") && (
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    onClick={act("spam")}
+                                    title="Report spam"
+                                    aria-label="Report spam"
+                                    className="h-7 w-7 text-muted-foreground hover:bg-warning/10 hover:text-warning"
+                                >
+                                    <ShieldAlert />
+                                </Button>
+                            )}
+                            {folder === "spam" && (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={act("inbox")}
+                                    title="Not spam: move to inbox"
+                                    className="h-7 text-muted-foreground hover:bg-success/10 hover:text-success"
+                                >
+                                    <ShieldCheck />
+                                    Not spam
                                 </Button>
                             )}
                             {(folder === "archive" || folder === "trash") && (
@@ -293,12 +341,34 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                                     {folder === "trash" ? "Restore" : "Move to inbox"}
                                 </Button>
                             )}
+                            {from.address && (
+                                <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    onClick={() => setBlocking(true)}
+                                    title={`Block ${from.address}`}
+                                    aria-label="Block sender"
+                                    className="h-7 w-7 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                >
+                                    <Ban />
+                                </Button>
+                            )}
                         </div>
                     )}
                 </div>
 
                 {/* Download, then delete on its own past a divider so it isn't hit by mistake */}
                 <div className="flex items-center gap-1">
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => setShowOriginal(true)}
+                        title="View original"
+                        aria-label="View original"
+                        className="text-muted-foreground hover:text-foreground"
+                    >
+                        <FileCode2 />
+                    </Button>
                     <Button
                         variant="ghost"
                         size="icon-sm"
@@ -323,6 +393,22 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                     )}
                 </div>
             </div>
+
+            <OriginalDialog
+                open={showOriginal}
+                onClose={() => setShowOriginal(false)}
+                raw={message.raw}
+                subject={subject}
+                onDownload={download}
+            />
+            {blocking && (
+                <BlockSenderDialog
+                    address={from.address}
+                    onClose={() => setBlocking(false)}
+                    // The message just moved to Spam, out of this folder
+                    onBlocked={folder !== "spam" ? onClose : undefined}
+                />
+            )}
 
             <div className="min-h-0 flex-1 overflow-y-auto">
                 <article className="px-5 py-6 md:px-8">
