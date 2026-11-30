@@ -11,7 +11,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -19,12 +18,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/hdmavani/mailvault/internal/cftoken"
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/importer"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
 	"github.com/hdmavani/mailvault/internal/parser"
@@ -78,29 +79,24 @@ func main() {
 		domainRepo.SetSealer(sealer)
 	}
 
+	im := &importer.Importer{
+		Store:     mailstore.New(cfg.Storage.Root),
+		Emails:    email.NewRepository(database.DB),
+		Domains:   domainRepo,
+		Mailboxes: mailbox.NewRepository(database),
+		Log:       logger.New(cfg.Logger.Level),
+		MaxSize:   cfg.Storage.MaxSizeBytes,
+	}
 	// The mailbox must sit on a domain this server hosts, exactly as inbound requires
-	d, err := domainRepo.GetByName(ctx, mailbox.DomainOf(mbox))
+	target, err := im.Resolve(ctx, mbox)
 	if err != nil {
-		log.Fatalf("failed to look up domain: %v", err)
+		log.Fatal(err)
 	}
-	if d == nil {
-		log.Fatalf("domain %q is not configured; add it in Settings → Domains first", mailbox.DomainOf(mbox))
-	}
-
-	imp := &importer{
-		domain:    d.Name,
-		mailbox:   mbox,
-		maxSize:   cfg.Storage.MaxSizeBytes,
-		dryRun:    *dryRun,
-		store:     mailstore.New(cfg.Storage.Root),
-		emails:    email.NewRepository(database.DB),
-		mailboxes: mailbox.NewRepository(database),
-		log:       logger.New(cfg.Logger.Level),
-	}
+	run := &runner{im: im, target: target, dryRun: *dryRun}
 
 	var stored, skipped, failed int
 	for _, path := range files {
-		outcome, err := imp.importFile(ctx, path)
+		outcome, err := run.importFile(ctx, path)
 		switch {
 		case err != nil:
 			failed++
@@ -153,19 +149,15 @@ func collect(args []string) ([]string, error) {
 	return files, nil
 }
 
-type importer struct {
-	domain, mailbox string
-	maxSize         int64
-	dryRun          bool
-	store           *mailstore.Store
-	emails          *email.Repository
-	mailboxes       *mailbox.Repository
-	log             *logger.Logger
+type runner struct {
+	im     *importer.Importer
+	target importer.Target
+	dryRun bool
 }
 
 // importFile stores one message. A non-empty outcome says why it was
 // skipped; an error means it could not be imported.
-func (imp *importer) importFile(ctx context.Context, path string) (outcome string, err error) {
+func (r *runner) importFile(ctx context.Context, path string) (outcome string, err error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
@@ -173,26 +165,25 @@ func (imp *importer) importFile(ctx context.Context, path string) (outcome strin
 	if !info.Mode().IsRegular() {
 		return "not a regular file", nil
 	}
-	if imp.maxSize > 0 && info.Size() > imp.maxSize {
-		return fmt.Sprintf("%d bytes, over storage.max_size_bytes (%d)", info.Size(), imp.maxSize), nil
+	if r.im.MaxSize > 0 && info.Size() > r.im.MaxSize {
+		return fmt.Sprintf("%d bytes, over storage.max_size_bytes (%d)", info.Size(), r.im.MaxSize), nil
 	}
 
-	// Headers come from the source file, so a duplicate is caught before
-	// anything is written
-	headers, err := parser.ParseHeaders(path)
-	if err != nil {
-		return "", fmt.Errorf("not a readable email: %w", err)
-	}
-	if headers.MessageID != "" {
-		dup, err := imp.emails.HasMessageID(ctx, imp.mailbox, headers.MessageID)
+	if r.dryRun {
+		// Read the headers from the source file; nothing is written
+		headers, err := parser.ParseHeaders(path)
 		if err != nil {
-			return "", err
+			return "", fmt.Errorf("not a readable email: %w", err)
 		}
-		if dup {
-			return "already in mailbox (Message-ID " + headers.MessageID + ")", nil
+		if headers.MessageID != "" {
+			dup, err := r.im.Emails.HasMessageID(ctx, r.target.Mailbox, headers.MessageID)
+			if err != nil {
+				return "", err
+			}
+			if dup {
+				return "already in mailbox (Message-ID " + headers.MessageID + ")", nil
+			}
 		}
-	}
-	if imp.dryRun {
 		return "", nil
 	}
 
@@ -201,41 +192,12 @@ func (imp *importer) importFile(ctx context.Context, path string) (outcome strin
 		return "", err
 	}
 	defer f.Close()
-	res, err := imp.store.Store(ctx, imp.domain, imp.mailbox, f)
+	res, err := r.im.Import(ctx, r.target, f, time.Time{})
 	if err != nil {
-		return "", fmt.Errorf("failed to store: %w", err)
+		return "", err
 	}
-
-	// Who reads this address now; unassigned mail is kept for admins
-	owner, err := imp.mailboxes.OwnerOf(ctx, imp.mailbox)
-	if err != nil {
-		imp.log.Error("failed to look up mailbox owner; storing unassigned", "mailbox", imp.mailbox, "error", err)
-		owner = ""
+	if res.Duplicate {
+		return "already in mailbox (Message-ID " + res.MessageID + ")", nil
 	}
-
-	rec := &email.Email{
-		ID:         res.ID,
-		OwnerID:    owner,
-		Domain:     imp.domain,
-		Mailbox:    imp.mailbox,
-		MessageID:  headers.MessageID,
-		Sender:     headers.From,
-		Recipients: headers.To,
-		Subject:    headers.Subject,
-		FilePath:   res.FilePath,
-		SizeBytes:  res.Size,
-		Flags:      []string{},
-		ReceivedAt: importedAt(headers, info.ModTime()),
-	}
-	if err := imp.emails.Insert(ctx, rec); err != nil {
-		// Disk before database, but an orphan .eml with no row would be
-		// imported again on the next run; take it back out
-		if rmErr := imp.store.Delete(res.FilePath); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-			imp.log.Error("failed to remove stored file after insert error", "file_path", res.FilePath, "error", rmErr)
-		}
-		return "", fmt.Errorf("failed to save metadata: %w", err)
-	}
-
-	imp.log.AuditInbound(ctx, res.ID, imp.domain, imp.mailbox, rec.Sender, res.Size)
 	return "", nil
 }

@@ -1,6 +1,7 @@
 package outbound
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
@@ -89,6 +90,13 @@ func CheckPort(port int) error {
 		return ErrSMTPPort
 	}
 	return nil
+}
+
+// PublicDialContext dials only public addresses, checked on the IP actually
+// dialed. For HTTP clients that follow URLs a third party hands back, such
+// as a provider's signed download link.
+func PublicDialContext() func(ctx context.Context, network, address string) (net.Conn, error) {
+	return newDialer(false).DialContext
 }
 
 // newDialer returns the dialer used for SMTP connections. Unless private hosts

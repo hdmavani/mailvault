@@ -1,5 +1,22 @@
 # Importing old mail
 
+## From the dashboard
+
+Admins import under **Settings → Import mail**. Pick the inbox to import into, then either:
+
+- **Resend:** paste a Resend API key with full access and choose **Find messages**. The page lists
+  what Resend still has for that address, marks messages the inbox already holds, and imports the
+  ones you tick, showing progress. The key is sent with each request and never saved.
+- **.eml files:** drop the files on the page and choose **Import**.
+
+Each message keeps the time it was first received: Resend's receive time, or the message's Date
+header for files (a date in the future is capped at now). Messages the inbox already has (same
+Message-ID) are skipped. The dashboard calls `POST /api/admin/import/resend/list`,
+`/api/admin/import/resend/email` and `/api/admin/import/eml?address=`, one message per request
+(admin and dashboard session only).
+
+## From the command line
+
 `import-eml` copies `.eml` files into one mailbox on this server. It stores
 them the same way inbound mail is stored: the file goes into the mailstore
 first, then its headers go into the database. The mail then shows up in the

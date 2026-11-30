@@ -46,6 +46,7 @@ type testEnv struct {
 	users    *user.Repository
 	domains  *domain.Repository
 	mailRoot string
+	srv      *Server
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -85,7 +86,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		tokens, cftoken.NewStore(database, testSealer(t)), auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 
-	return &testEnv{t: t, handler: srv.Routes(), users: users, domains: domains, mailRoot: cfg.Storage.Root}
+	return &testEnv{t: t, handler: srv.Routes(), users: users, domains: domains, mailRoot: cfg.Storage.Root, srv: srv}
 }
 
 func (e *testEnv) do(method, path, token string, body any) *httptest.ResponseRecorder {

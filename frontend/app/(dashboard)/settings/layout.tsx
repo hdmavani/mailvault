@@ -1,32 +1,96 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Bot, Download, FileText, Globe, UserRound, type LucideIcon } from "lucide-react";
 import { useAuth } from "@/lib/context/AuthContext";
-import { PageHeader, TabNav } from "@/components/ui/Layout";
+import { cn } from "@/lib/utils";
+
+interface Page {
+    key: string;
+    href: string;
+    label: string;
+    icon: LucideIcon;
+    title: string;
+    description: string;
+    admin?: boolean;
+}
+
+// Grouped by whose settings they are: your own, then the server's (admins)
+const groups: { label: string; pages: Page[] }[] = [
+    {
+        label: "Your account",
+        pages: [
+            { key: "account", href: "/settings", label: "Account", icon: UserRound, title: "Account", description: "Your addresses, profile and password." },
+            { key: "templates", href: "/settings/templates", label: "Templates", icon: FileText, title: "Templates", description: "Saved replies you can drop into any message." },
+            { key: "agents", href: "/settings/agents", label: "Agent access", icon: Bot, title: "Agent access", description: "Tokens that let AI agents and scripts read and send your mail." },
+        ],
+    },
+    {
+        label: "Server",
+        pages: [
+            { key: "domains", href: "/settings/domains", label: "Domains", icon: Globe, title: "Domains", description: "The domains this server receives mail for, and how each one sends.", admin: true },
+            { key: "import", href: "/settings/import", label: "Import mail", icon: Download, title: "Import mail", description: "Bring in mail from Resend or from .eml files into any inbox.", admin: true },
+        ],
+    },
+];
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
     const pathname = usePathname();
     const { isAdmin } = useAuth();
-    const active = ["domains", "templates", "agents"].find((tab) => pathname.startsWith(`/settings/${tab}`)) ?? "account";
+
+    const visible = groups
+        .map((g) => ({ ...g, pages: g.pages.filter((p) => !p.admin || isAdmin) }))
+        .filter((g) => g.pages.length > 0);
+    const all = visible.flatMap((g) => g.pages);
+    // The most specific match wins, so /settings/domains/setup is Domains
+    const active =
+        all.filter((p) => p.href !== "/settings" && pathname.startsWith(p.href)).sort((a, b) => b.href.length - a.href.length)[0] ??
+        all[0];
 
     return (
         <div className="h-full overflow-y-auto">
-            <div className="mx-auto max-w-4xl px-5 py-8 md:px-10 md:py-10">
-                <PageHeader
-                    title="Settings"
-                    description={isAdmin ? "Your account, the server's domains, your templates and agent access." : "Your account, templates and agent access."}
-                />
-                <TabNav
-                    className="mt-6"
-                    active={active}
-                    items={[
-                        { key: "account", label: "Account", href: "/settings" },
-                        ...(isAdmin ? [{ key: "domains", label: "Domains", href: "/settings/domains" }] : []),
-                        { key: "templates", label: "Templates", href: "/settings/templates" },
-                        { key: "agents", label: "Agent access", href: "/settings/agents" },
-                    ]}
-                />
-                <div className="mt-6">{children}</div>
+            <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-6 md:flex-row md:gap-10 md:px-8 md:py-10">
+                <aside className="md:w-52 md:shrink-0">
+                    <h1 className="mb-4 hidden px-2 text-lg font-semibold md:block">Settings</h1>
+                    {/* A row of chips on phones, a grouped list beside the page from md up */}
+                    <nav aria-label="Settings" className="-mx-4 flex gap-1 overflow-x-auto px-4 [scrollbar-width:none] md:mx-0 md:flex-col md:gap-5 md:overflow-visible md:px-0">
+                        {visible.map((group) => (
+                            <div key={group.label} className="flex gap-1 md:flex-col md:gap-0.5">
+                                <p className="hidden px-2 pb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80 md:block">
+                                    {group.label}
+                                </p>
+                                {group.pages.map((page) => {
+                                    const current = page.key === active.key;
+                                    return (
+                                        <Link
+                                            key={page.key}
+                                            href={page.href}
+                                            aria-current={current ? "page" : undefined}
+                                            className={cn(
+                                                "flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 text-[13px] transition-colors",
+                                                current
+                                                    ? "bg-accent font-medium text-foreground"
+                                                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                                            )}
+                                        >
+                                            <page.icon className={cn("h-4 w-4", current && "text-brand")} />
+                                            {page.label}
+                                        </Link>
+                                    );
+                                })}
+                            </div>
+                        ))}
+                    </nav>
+                </aside>
+
+                <main className="min-w-0 flex-1">
+                    <header className="mb-6 border-b pb-5">
+                        <h2 className="text-xl font-semibold">{active.title}</h2>
+                        <p className="mt-1 text-[13px] text-muted-foreground">{active.description}</p>
+                    </header>
+                    {children}
+                </main>
             </div>
         </div>
     );

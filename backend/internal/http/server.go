@@ -14,6 +14,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/config"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
+	"github.com/hdmavani/mailvault/internal/importer"
 	"github.com/hdmavani/mailvault/internal/inbound"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
@@ -46,6 +47,9 @@ type Server struct {
 
 	// Messages each agent token may send per window (see limitAgentSends)
 	agentSends *security.AttemptLimiter
+
+	// newResend makes the client an import reads Resend with; tests swap it
+	newResend func(key string) *importer.Resend
 }
 
 // New creates a new HTTP server instance
@@ -83,6 +87,7 @@ func New(
 		hmacVerifier: hmacVerifier,
 		agentSends:   security.NewAttemptLimiter(maxAgentSends, agentSendWindow),
 		web:          web,
+		newResend:    importer.NewResend,
 	}
 }
 
@@ -230,6 +235,11 @@ func (s *Server) Routes() http.Handler {
 				// Addresses a user reads and sends as
 				r.Post("/api/admin/users/{id}/mailboxes", s.handleAdminAssignMailbox)
 				r.Delete("/api/admin/mailboxes/{address}", s.handleAdminRemoveMailbox)
+
+				// Importing mail from another provider
+				r.Post("/api/admin/import/eml", s.handleImportEML)
+				r.Post("/api/admin/import/resend/list", s.handleResendList)
+				r.Post("/api/admin/import/resend/email", s.handleResendImport)
 
 				// Every account's agent tokens
 				r.Get("/api/admin/tokens", s.handleAdminListTokens)

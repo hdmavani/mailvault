@@ -421,6 +421,39 @@ export const AdminAPI = {
   removeMailbox: (address: string) => done(`/api/admin/mailboxes/${encodeURIComponent(address)}`, { method: "DELETE" }),
 };
 
+// What happened to one imported message
+export interface ImportResult {
+  id?: string; // the stored email; absent for a duplicate
+  duplicate: boolean; // the inbox already had its Message-ID
+  message_id: string;
+  subject: string;
+  sender: string;
+}
+
+// One message Resend received, as listed before importing
+export interface ResendMessage {
+  id: string;
+  from: string;
+  subject: string;
+  received_at: string;
+  imported: boolean; // the inbox already holds it
+}
+
+// Importing mail from another provider (admins only). One message per
+// request; the Resend API key goes with each request and is never stored.
+export const ImportAPI = {
+  uploadEml: (address: string, file: File) =>
+    json<ImportResult>(`/api/admin/import/eml?address=${encodeURIComponent(address)}`, {
+      method: "POST",
+      headers: { "Content-Type": "message/rfc822" },
+      body: file,
+    }),
+  resendList: (input: { api_key: string; address: string; source?: string; after?: string }) =>
+    json<{ emails: ResendMessage[]; next: string }>("/api/admin/import/resend/list", { method: "POST", json: input }),
+  resendImport: (input: { api_key: string; address: string; id: string }) =>
+    json<ImportResult>("/api/admin/import/resend/email", { method: "POST", json: input }),
+};
+
 // Fired after anything that changes mailbox contents, so open lists refresh
 export const MAIL_CHANGED = "mail:changed";
 
