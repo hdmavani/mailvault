@@ -161,14 +161,24 @@ func (s *Service) Login(ctx context.Context, username, password string) (string,
 	return token, u, nil
 }
 
-// GenerateToken creates a new JWT for a user
+// GenerateToken starts a session for a user and returns its login token
 func (s *Service) GenerateToken(u *user.User) (string, error) {
-	expirationTime := time.Now().Add(24 * time.Hour)
+	sid, err := s.userRepo.CreateSession(context.Background(), u.ID)
+	if err != nil {
+		return "", err
+	}
+	return s.signToken(u, sid)
+}
+
+// signToken issues a login token for an existing session
+func (s *Service) signToken(u *user.User, sid string) (string, error) {
+	expirationTime := time.Now().Add(SessionLifetime)
 	claims := &Claims{
 		UserID:       u.ID,
 		Username:     u.Username,
 		Role:         u.Role,
 		TokenVersion: u.TokenVersion,
+		SessionID:    sid,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expirationTime),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -220,6 +230,12 @@ func (s *Service) ChangePassword(ctx context.Context, userID, clientIP, oldPassw
 	// Agent tokens go too: a password change is how an account is taken back
 	// after a compromise, and a token minted by an intruder must not survive it
 	if _, err := s.tokens.RevokeAllForUser(ctx, userID); err != nil {
+		return "", err
+	}
+
+	// Every other session ends with it (token_version does that too; this
+	// keeps the sessions table truthful)
+	if err := s.userRepo.EndAllSessions(ctx, userID); err != nil {
 		return "", err
 	}
 

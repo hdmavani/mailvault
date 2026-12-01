@@ -74,6 +74,34 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			http.Error(w, "Session expired", http.StatusUnauthorized)
 			return
 		}
+		// The session was signed out
+		if claims.SessionID != "" {
+			active, err := s.userRepo.SessionActive(r.Context(), claims.SessionID, u.ID)
+			if err != nil {
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+				return
+			}
+			if !active {
+				http.Error(w, "Signed out", http.StatusUnauthorized)
+				return
+			}
+			s.userRepo.TouchSession(r.Context(), claims.SessionID)
+		}
+		// Keep the dashboard signed in while it's used: renew a cookie token
+		// once a day, for the same session. An older token without a session
+		// moves onto one here, so nobody is signed out by the upgrade.
+		if fromCookie && (claims.IssuedAt == nil || time.Since(claims.IssuedAt.Time) > renewAfter || claims.SessionID == "") {
+			sid := claims.SessionID
+			var err error
+			if sid == "" {
+				sid, err = s.userRepo.CreateSession(r.Context(), u.ID)
+			}
+			if err == nil {
+				if token, err := s.signToken(u, sid); err == nil {
+					SetSessionCookie(w, r, token)
+				}
+			}
+		}
 
 		ctx := context.WithValue(r.Context(), userContextKey, u)
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -43,7 +43,9 @@ Out of scope: spam filtering, and issues that require an already-compromised ser
 - **Sessions:** the dashboard's session is an `HttpOnly`, `SameSite=Strict` cookie (`Secure` over
   HTTPS) that page scripts can't read. It's set only for sign-ins that carry the dashboard's
   `X-Requested-With` header, and changes made with it need that header too, so other sites can
-  neither act with a session nor plant one. Agents use bearer tokens.
+  neither act with a session nor plant one. A session lasts until you sign out (it renews while
+  the dashboard is used); signing out ends it on the server, and changing your password ends
+  every session. Agents use bearer tokens.
 - **Pages:** maild sends a Content-Security-Policy (the dashboard may only talk to its own origin),
   `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`. Mail HTML is sanitized and
   shown in a sandboxed frame without scripts; remote images load only when the reader allows it.

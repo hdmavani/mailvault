@@ -2,6 +2,7 @@ package auth
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/hdmavani/mailvault/internal/security"
@@ -19,8 +20,13 @@ const SessionCookie = "auth_token"
 // SameSite isn't enforced.
 const SessionHeader = "X-Requested-With"
 
-// sessionLifetime matches the login token's lifetime
-const sessionLifetime = 24 * time.Hour
+// SessionLifetime is how long a login token and its cookie last: 400 days,
+// the longest browsers keep a cookie. Tokens are renewed while the dashboard
+// is in use (renewAfter), so a session lasts until the person signs out.
+const SessionLifetime = 400 * 24 * time.Hour
+
+// renewAfter is how old a token gets before a request renews it
+const renewAfter = 24 * time.Hour
 
 // SetSessionCookie stores a login token in the session cookie. It is Secure
 // whenever the browser connected over HTTPS.
@@ -29,7 +35,7 @@ func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 		Name:     SessionCookie,
 		Value:    token,
 		Path:     "/",
-		MaxAge:   int(sessionLifetime.Seconds()),
+		MaxAge:   int(SessionLifetime.Seconds()),
 		HttpOnly: true,
 		Secure:   security.IsHTTPS(r),
 		SameSite: http.SameSiteStrictMode,
@@ -54,9 +60,21 @@ func safeMethod(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions
 }
 
-// HandleLogout clears the session cookie. The token itself stays valid until
-// it expires; changing the password ends every session at once.
+// HandleLogout ends the session on the server, so its token stops working
+// everywhere, and clears the cookie. Changing the password ends every
+// session at once.
 func (h *Handler) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	token := ""
+	if scheme, credential, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && scheme == "Bearer" {
+		token = credential
+	} else if c, err := r.Cookie(SessionCookie); err == nil {
+		token = c.Value
+	}
+	if claims, err := h.service.ParseToken(token); err == nil && claims.SessionID != "" {
+		if err := h.service.userRepo.EndSession(r.Context(), claims.SessionID); err != nil {
+			h.logger.Error("failed to end session", "error", err)
+		}
+	}
 	ClearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
