@@ -80,15 +80,16 @@ func TestSessionsLastUntilSignOut(t *testing.T) {
 		t.Errorf("other session = %d", got)
 	}
 
-	// A token from before sessions existed still works, and moves onto a session
+	// A token from before sessions existed works until its own expiry, but
+	// is never renewed into a long-lived session
 	legacy := signTestToken(t, &auth.Claims{UserID: alice.ID, Username: "alice", Role: user.RoleUser,
-		RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)), IssuedAt: jwt.NewNumericDate(time.Now())}})
+		RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)), IssuedAt: jwt.NewNumericDate(time.Now().Add(-23 * time.Hour))}})
 	rec = e.cookieRequest(http.MethodGet, "/api/me", &http.Cookie{Name: "auth_token", Value: legacy}, false, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("legacy token = %d", rec.Code)
 	}
-	if moved := testClaims(t, sessionCookie(t, rec).Value); moved.SessionID == "" {
-		t.Error("legacy token not moved onto a session")
+	if len(rec.Result().Cookies()) != 0 {
+		t.Error("legacy token renewed into a session")
 	}
 }
 

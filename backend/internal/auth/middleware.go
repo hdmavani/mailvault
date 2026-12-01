@@ -88,18 +88,14 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 			s.userRepo.TouchSession(r.Context(), claims.SessionID)
 		}
 		// Keep the dashboard signed in while it's used: renew a cookie token
-		// once a day, for the same session. An older token without a session
-		// moves onto one here, so nobody is signed out by the upgrade.
-		if fromCookie && (claims.IssuedAt == nil || time.Since(claims.IssuedAt.Time) > renewAfter || claims.SessionID == "") {
-			sid := claims.SessionID
-			var err error
-			if sid == "" {
-				sid, err = s.userRepo.CreateSession(r.Context(), u.ID)
-			}
-			if err == nil {
-				if token, err := s.signToken(u, sid); err == nil {
-					SetSessionCookie(w, r, token)
-				}
+		// once a day, for the same session. Tokens from before sessions
+		// existed are never renewed: they run out at their own (24h) expiry
+		// and the person signs in once, so an old, possibly copied token
+		// can't turn itself into a long-lived session.
+		if fromCookie && claims.SessionID != "" &&
+			(claims.IssuedAt == nil || time.Since(claims.IssuedAt.Time) > renewAfter) {
+			if token, err := s.signToken(u, claims.SessionID); err == nil {
+				SetSessionCookie(w, r, token)
 			}
 		}
 
