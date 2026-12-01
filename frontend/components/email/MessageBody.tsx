@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react"
 import { ImageOff, Languages, Loader2, type LucideIcon } from "lucide-react"
 import { hasRemoteContent, sanitizeEmailDocument } from "@/lib/sanitize"
 import { checkLink, type LinkCheck } from "@/lib/tracking"
@@ -18,6 +18,7 @@ import {
 import { errorMessage } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/Button"
+import { escapeHtml, type PrintBody } from "@/lib/print"
 
 // Emails are designed for light backgrounds, so HTML bodies always render on paper
 const FRAME_CSS = `
@@ -146,10 +147,16 @@ interface MessageBodyProps {
     subject?: string
     // Receives the translated subject, or null when the original is back
     onSubjectTranslated?: (subject: string | null) => void
+    // Lets the reader print the body as it's shown now
+    printRef?: React.Ref<MessageBodyHandle>
+}
+
+export interface MessageBodyHandle {
+    printable(): PrintBody
 }
 
 // Render with key={message id} so image and translation choices are per message
-export function MessageBody({ html, text, subject, onSubjectTranslated }: MessageBodyProps) {
+export function MessageBody({ html, text, subject, onSubjectTranslated, printRef }: MessageBodyProps) {
     const [allowRemote, setAllowRemote] = useState(false)
     const [link, setLink] = useState<LinkCheck | null>(null)
     const confirm = useConfirm()
@@ -242,6 +249,20 @@ export function MessageBody({ html, text, subject, onSubjectTranslated }: Messag
         onSubjectTranslated?.(null)
         setTranslation({ status: "idle" })
     }
+
+    // What's printed is what's on screen: the frame's live document carries a
+    // translation, and remote content only if the reader allowed it
+    useImperativeHandle(printRef, () => ({
+        printable(): PrintBody {
+            if (html) {
+                const doc = frameRef.current?.contentDocument ?? new DOMParser().parseFromString(sanitizeEmailDocument(html), "text/html")
+                const styles = Array.from(doc.querySelectorAll("style"), (el) => el.outerHTML).join("")
+                return { html: styles + (doc.body?.innerHTML ?? ""), allowRemote }
+            }
+            const body = (translatedText ?? text ?? "").trim()
+            return { html: `<pre class="mail-text">${escapeHtml(body)}</pre>`, allowRemote: false }
+        },
+    }), [html, text, translatedText, allowRemote])
 
     const translateButton = (label: string) => (
         <Button variant="outline" size="sm" onClick={translate}>{label}</Button>

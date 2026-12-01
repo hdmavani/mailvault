@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import PostalMime, { type Address, type Attachment, type Email as ParsedEmail } from "postal-mime"
 import {
     Archive,
@@ -14,6 +14,7 @@ import {
     MailOpen,
     Paperclip,
     Pencil,
+    Printer,
     Reply,
     ShieldAlert,
     ShieldCheck,
@@ -29,7 +30,8 @@ import { Skeleton } from "@/components/ui/Skeleton"
 import { EmptyState } from "@/components/ui/EmptyState"
 import { useCompose } from "@/lib/context/ComposeContext"
 import { useToast } from "@/components/ui/Toast"
-import { MessageBody } from "./MessageBody"
+import { MessageBody, type MessageBodyHandle } from "./MessageBody"
+import { printEmail } from "@/lib/print"
 import { HeaderDetails } from "./HeaderDetails"
 import { OriginalDialog } from "./OriginalDialog"
 import { BlockSenderDialog } from "./BlockSenderDialog"
@@ -124,6 +126,9 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
     const [showDetails, setShowDetails] = useState(false)
     const [showOriginal, setShowOriginal] = useState(false)
     const [blocking, setBlocking] = useState(false)
+    const bodyRef = useRef<MessageBodyHandle>(null)
+    // Set once a message is shown; Ctrl/Cmd+P calls it
+    const printRef = useRef<(() => void) | null>(null)
     const { openCompose, openDraft } = useCompose()
     const toast = useToast()
 
@@ -157,6 +162,20 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
             cancelled = true
         }
     }, [emailId, attempt])
+
+    // Ctrl/Cmd+P prints the open message instead of the whole dashboard
+    useEffect(() => {
+        const onKey = (e: KeyboardEvent) => {
+            if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return
+            if (!printRef.current) return
+            e.preventDefault()
+            printRef.current()
+        }
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [])
+
+    if (!emailId || loading || error || !message) printRef.current = null
 
     if (!emailId) {
         return (
@@ -247,6 +266,27 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
     }
 
     const act = (action: EmailAction) => () => onAction(email.id, action)
+
+    const fullLine = (list?: Address[]) =>
+        mailboxes(list).map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(", ")
+
+    const print = () => {
+        const body = bodyRef.current?.printable()
+        if (!body) return
+        printEmail(
+            {
+                subject: translatedSubject ?? subject,
+                from: from.name ? `${from.name} <${from.address}>` : from.address,
+                to: fullLine(parsed.to) || (email.recipients ?? []).join(", "),
+                cc: fullLine(parsed.cc),
+                bcc: fullLine(parsed.bcc),
+                date: formatDateTime(email.received_at),
+                attachments: attachments.map((a) => a.filename || "attachment"),
+            },
+            body
+        )
+    }
+    printRef.current = print
 
     return (
         <div className="flex h-full flex-col">
@@ -357,8 +397,18 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                     )}
                 </div>
 
-                {/* Download, then delete on its own past a divider so it isn't hit by mistake */}
+                {/* Print, source and download, then delete on its own past a divider so it isn't hit by mistake */}
                 <div className="flex items-center gap-1">
+                    <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={print}
+                        title="Print (Ctrl+P)"
+                        aria-label="Print"
+                        className="text-muted-foreground hover:text-foreground"
+                    >
+                        <Printer />
+                    </Button>
                     <Button
                         variant="ghost"
                         size="icon-sm"
@@ -459,6 +509,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
                             text={parsed.text}
                             subject={subject}
                             onSubjectTranslated={setTranslatedSubject}
+                            printRef={bodyRef}
                         />
                     </div>
 
