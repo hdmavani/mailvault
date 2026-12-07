@@ -22,6 +22,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/parser"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
+	"github.com/hdmavani/mailvault/internal/tag"
 	"github.com/hdmavani/mailvault/internal/templates"
 	"github.com/hdmavani/mailvault/internal/user"
 	"github.com/hdmavani/mailvault/internal/webui"
@@ -112,6 +113,9 @@ func main() {
 	// Initialize template repository
 	templateRepo := templates.NewRepository(database)
 
+	// Tags each account puts on mail to find it again
+	tagRepo := tag.NewRepository(database)
+
 	// Senders each account blocked (their mail is filed under Spam)
 	blocklist := filter.NewBlocklist(database)
 
@@ -159,7 +163,7 @@ func main() {
 	}
 
 	// Create HTTP server
-	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, blocklist, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tagRepo, blocklist, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
 
 	// Start HTTP server in goroutine
 	serverErr := make(chan error, 1)

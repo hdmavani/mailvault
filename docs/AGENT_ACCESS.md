@@ -22,9 +22,9 @@ Nothing new has to be deployed. The endpoint is part of `maild` and is served un
 
 | Scope | Lets the agent | MCP tools | REST routes |
 |---|---|---|---|
-| `mail:read` | List, search and read messages | `search_emails`, `read_email` | `GET /api/me`, `/api/emails`, `/api/emails/{id}`, `/api/emails/{id}/raw`, `/api/emails/unread-count`, `/api/domains` |
+| `mail:read` | List, search and read messages, and see your favorites and tags | `search_emails`, `read_email`, `list_tags` | `GET /api/me`, `/api/emails`, `/api/emails/{id}`, `/api/emails/{id}/raw`, `/api/emails/unread-count`, `/api/domains`, `/api/tags` |
 | `mail:draft` | Save drafts for you to review and send | `save_draft` | `POST /api/emails/draft` |
-| `mail:modify` | Mark read or unread, archive, trash, restore, file under spam, promotions or the inbox | `update_email` | `POST/DELETE /api/emails/{id}/read`, `/archive`, `/restore`, `/spam`, `/promotion`, `/inbox`, `DELETE /api/emails/{id}` |
+| `mail:modify` | Mark read or unread, favorite, tag (and make new tags), archive, trash, restore, file under spam, promotions or the inbox | `update_email`, `tag_email` | `POST/DELETE /api/emails/{id}/read`, `/favorite`, `/tags/{tag}`, `POST /api/emails/{id}/archive`, `/restore`, `/spam`, `/promotion`, `/inbox`, `DELETE /api/emails/{id}`, `POST /api/tags` |
 | `mail:send` | Send as your addresses (30 messages an hour per token) | `send_email` | `POST /api/emails/send` |
 
 `whoami` is available with any scope. Most assistants need only `mail:read` and `mail:draft`: the agent prepares replies and a person sends them.
@@ -66,9 +66,11 @@ curl -H "Authorization: Bearer mvat_…" "https://mail.example.com/api/emails?fo
 | Tool | What it does |
 |---|---|
 | `whoami` | The account, its addresses, and the token's scopes and expiry |
-| `search_emails` | Lists a folder (inbox, sent, drafts, archive, trash, spam or promotions), with an optional text query, unread-only filter and paging |
-| `read_email` | Decoded headers, the body as plain text (HTML is reduced to text), and a list of attachments |
-| `update_email` | `mark_read`, `mark_unread`, `archive`, `trash`, `restore`, `spam`, `promotion` or `inbox`. Nothing is deleted for good |
+| `search_emails` | Lists a folder (inbox, sent, drafts, archive, trash, spam or promotions, or `all` for everything but the trash), with an optional text query, unread-only filter and paging. `favorites_only` and `tag` (a tag's name or ID) narrow it to mail you marked, across every folder unless one is named |
+| `read_email` | Decoded headers, the body as plain text (HTML is reduced to text), a list of attachments, and whether it is a favorite and which tags it has |
+| `list_tags` | Your tags: ID, name and color |
+| `update_email` | `mark_read`, `mark_unread`, `favorite`, `unfavorite`, `archive`, `trash`, `restore`, `spam`, `promotion` or `inbox`. Nothing is deleted for good |
+| `tag_email` | Puts tags on a message (`add`) or takes them off (`remove`), by name or ID. A name in `add` that isn't a tag yet is created |
 | `save_draft` | Saves a plain-text draft to Drafts. With `reply_to_id`, the draft is a threaded reply: To and Subject default from the original, and sending it from the dashboard keeps the thread |
 | `send_email` | Sends now. With `reply_to_id`, it threads the reply and defaults To and Subject |
 
@@ -78,6 +80,7 @@ The endpoint uses MCP's Streamable HTTP transport statelessly. Each `POST /api/m
 
 - **Least privilege.** A token can do only what its scopes allow. Tokens never reach account settings, password changes, token management, templates, permanent deletion or any `/api/admin` route (403).
 - **No admin powers.** A token acts with a plain user's rights even when an admin creates it. It reads only the mail of the account's own addresses and sends only as those addresses, never "any address on the server".
+- **Favorites and tags are the account's own.** A token sees and sets only its account's stars and tags, the same ones the dashboard shows that account. It can make a tag and put tags on mail, but renaming or deleting a tag is done in the dashboard (Settings → Tags).
 - **Hashed at rest.** A token is `mvat_` followed by 256 random bits. Only its SHA-256 hash and a short hint are stored, and the secret is never logged. The `mvat_` prefix lets secret scanners spot a token that leaked.
 - **Re-authentication.** Creating a token requires the account password, so a stolen dashboard session alone can't mint a long-lived credential.
 - **Expiry and revocation.** Every token expires after 1 to 365 days (90 by default). It can be revoked at once from Settings, and an admin can revoke anyone's token (`GET /api/admin/tokens`, `DELETE /api/admin/tokens/{id}`). The following revoke tokens automatically:

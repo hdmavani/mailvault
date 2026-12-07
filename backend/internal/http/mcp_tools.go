@@ -21,6 +21,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/email"
 	"github.com/hdmavani/mailvault/internal/parser"
+	"github.com/hdmavani/mailvault/internal/tag"
 	"github.com/hdmavani/mailvault/internal/user"
 )
 
@@ -77,10 +78,13 @@ func addressList(description string) map[string]any {
 	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": description}
 }
 
+// stringList is a list of short names; addressList reads oddly for tags
+var stringList = addressList
+
 // mcpTools lists every tool. Each one reaches the mail through the same
 // handlers and checks as the REST API.
 func (s *Server) mcpTools() []mcpTool {
-	folders := []string{email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash, email.FolderSpam, email.FolderPromotions}
+	folders := []string{email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash, email.FolderSpam, email.FolderPromotions, email.FolderAll}
 	return []mcpTool{
 		{
 			name:        "whoami",
@@ -91,19 +95,32 @@ func (s *Server) mcpTools() []mcpTool {
 			run:         s.toolWhoami,
 		},
 		{
-			name:        "search_emails",
-			title:       "Search emails",
-			description: "List or search messages in a folder, newest first. Returns summaries; use read_email for the content.",
-			scope:       apitoken.ScopeRead,
-			readOnly:    true,
+			name:  "search_emails",
+			title: "Search emails",
+			description: "List or search messages in a folder, newest first. Returns summaries; use read_email for the content. " +
+				"The user marks mail to find again with favorites and tags: narrow to those with favorites_only or tag, " +
+				"which look in every folder but trash unless you name one.",
+			scope:    apitoken.ScopeRead,
+			readOnly: true,
 			schema: object(nil, map[string]any{
-				"folder":      map[string]any{"type": "string", "enum": folders, "description": "Folder to look in (default inbox)"},
-				"query":       prop("string", "Text to match in sender, recipients or subject"),
-				"unread_only": prop("boolean", "Only messages not yet read"),
-				"limit":       map[string]any{"type": "integer", "minimum": 1, "maximum": maxSearchResults, "description": "How many to return (default 20)"},
-				"offset":      map[string]any{"type": "integer", "minimum": 0, "description": "How many to skip, for paging"},
+				"folder":         map[string]any{"type": "string", "enum": folders, "description": "Folder to look in (default inbox; all is every folder except trash)"},
+				"query":          prop("string", "Text to match in sender, recipients or subject"),
+				"unread_only":    prop("boolean", "Only messages not yet read"),
+				"favorites_only": prop("boolean", "Only messages the user made a favorite"),
+				"tag":            prop("string", "Only messages carrying this tag (a name from list_tags)"),
+				"limit":          map[string]any{"type": "integer", "minimum": 1, "maximum": maxSearchResults, "description": "How many to return (default 20)"},
+				"offset":         map[string]any{"type": "integer", "minimum": 0, "description": "How many to skip, for paging"},
 			}),
 			run: s.toolSearch,
+		},
+		{
+			name:        "list_tags",
+			title:       "List tags",
+			description: "The tags the user made to organize mail. Use a name with search_emails or tag_email.",
+			scope:       apitoken.ScopeRead,
+			readOnly:    true,
+			schema:      object(nil, map[string]any{}),
+			run:         s.toolListTags,
 		},
 		{
 			name:        "read_email",
@@ -120,13 +137,26 @@ func (s *Server) mcpTools() []mcpTool {
 		{
 			name:        "update_email",
 			title:       "Update email",
-			description: "Mark a message read or unread, archive it, move it to trash, restore it from archive or trash, or file it under spam, promotions or the inbox. Nothing is deleted for good.",
+			description: "Mark a message read or unread, make it a favorite or not, archive it, move it to trash, restore it from archive or trash, or file it under spam, promotions or the inbox. Nothing is deleted for good.",
 			scope:       apitoken.ScopeModify,
 			schema: object([]string{"id", "action"}, map[string]any{
 				"id":     prop("string", "Message ID"),
-				"action": map[string]any{"type": "string", "enum": []string{"mark_read", "mark_unread", "archive", "trash", "restore", "spam", "promotion", "inbox"}},
+				"action": map[string]any{"type": "string", "enum": updateActions},
 			}),
 			run: s.toolUpdate,
+		},
+		{
+			name:  "tag_email",
+			title: "Tag email",
+			description: "Put the user's tags on a message, or take them off, so it is easy to find again. Tags are named by the user (see list_tags); " +
+				"a name in add that is not a tag yet is created. Answers with the tags now on the message.",
+			scope: apitoken.ScopeModify,
+			schema: object([]string{"id"}, map[string]any{
+				"id":     prop("string", "Message ID"),
+				"add":    stringList("Tag names to put on the message"),
+				"remove": stringList("Tag names to take off the message"),
+			}),
+			run: s.toolTagEmail,
 		},
 		{
 			name:  "save_draft",
@@ -252,17 +282,46 @@ type emailSummary struct {
 	Subject    string    `json:"subject"`
 	ReceivedAt time.Time `json:"received_at"`
 	Unread     bool      `json:"unread"`
+	Favorite   bool      `json:"favorite"`
+	Tags       []string  `json:"tags"` // names
 	Flags      []string  `json:"flags"`
 	SizeBytes  int64     `json:"size_bytes"`
 }
 
-func (s *Server) toolSearch(ctx context.Context, _ *user.User, args json.RawMessage) (any, error) {
+// tagNames turns the tag IDs on a message into the names the user gave
+// them, in alphabetical order
+func tagNames(tags []tag.Tag, ids []string) []string {
+	names := []string{}
+	for _, t := range tags {
+		if slices.Contains(ids, t.ID) {
+			names = append(names, t.Name)
+		}
+	}
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return names
+}
+
+func (s *Server) toolListTags(ctx context.Context, u *user.User, _ json.RawMessage) (any, error) {
+	tags, err := s.tagRepo.List(ctx, u.ID)
+	if err != nil {
+		return nil, s.internalError(ctx, "list your tags", err)
+	}
+	out := []map[string]string{}
+	for _, t := range tags {
+		out = append(out, map[string]string{"name": t.Name, "color": t.Color})
+	}
+	return map[string]any{"tags": out}, nil
+}
+
+func (s *Server) toolSearch(ctx context.Context, u *user.User, args json.RawMessage) (any, error) {
 	var a struct {
-		Folder     string `json:"folder"`
-		Query      string `json:"query"`
-		UnreadOnly bool   `json:"unread_only"`
-		Limit      int    `json:"limit"`
-		Offset     int    `json:"offset"`
+		Folder        string `json:"folder"`
+		Query         string `json:"query"`
+		UnreadOnly    bool   `json:"unread_only"`
+		FavoritesOnly bool   `json:"favorites_only"`
+		Tag           string `json:"tag"`
+		Limit         int    `json:"limit"`
+		Offset        int    `json:"offset"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, err
@@ -272,7 +331,26 @@ func (s *Server) toolSearch(ctx context.Context, _ *user.User, args json.RawMess
 	}
 	a.Limit = min(a.Limit, maxSearchResults)
 
+	tags, err := s.tagRepo.List(ctx, u.ID)
+	if err != nil {
+		return nil, s.internalError(ctx, "list your tags", err)
+	}
+
 	q := url.Values{}
+	if a.FavoritesOnly {
+		q.Set("favorite", "1")
+	}
+	if a.Tag != "" {
+		t := tag.Find(tags, a.Tag)
+		if t == nil {
+			return nil, toolError("No tag named " + strconv.Quote(a.Tag) + "; list_tags shows the user's tags")
+		}
+		q.Set("tag", t.ID)
+	}
+	// A favorite or a tagged message is wanted wherever it was filed
+	if a.Folder == "" && (a.FavoritesOnly || a.Tag != "") {
+		a.Folder = email.FolderAll
+	}
 	if a.Folder != "" {
 		q.Set("folder", a.Folder)
 	}
@@ -302,7 +380,8 @@ func (s *Server) toolSearch(ctx context.Context, _ *user.User, args json.RawMess
 	for _, e := range list.Emails {
 		out = append(out, emailSummary{
 			ID: e.ID, Mailbox: e.Mailbox, From: e.Sender, To: e.Recipients, Subject: e.Subject,
-			ReceivedAt: e.ReceivedAt, Unread: !slices.Contains(e.Flags, "read"), Flags: e.Flags, SizeBytes: e.SizeBytes,
+			ReceivedAt: e.ReceivedAt, Unread: !slices.Contains(e.Flags, "read"),
+			Favorite: e.Favorite, Tags: tagNames(tags, e.Tags), Flags: e.Flags, SizeBytes: e.SizeBytes,
 		})
 	}
 	result := map[string]any{"emails": out, "total": list.Total, "offset": list.Offset}
@@ -353,15 +432,24 @@ func (s *Server) toolRead(ctx context.Context, u *user.User, args json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	tags, err := s.tagRepo.List(ctx, u.ID)
+	if err != nil {
+		return nil, s.internalError(ctx, "list your tags", err)
+	}
 	return map[string]any{
 		"notice":      untrustedNotice,
 		"id":          e.ID,
 		"mailbox":     e.Mailbox,
 		"received_at": e.ReceivedAt,
 		"flags":       e.Flags,
+		"favorite":    e.Favorite,
+		"tags":        tagNames(tags, e.Tags),
 		"message":     msg,
 	}, nil
 }
+
+// updateActions are what update_email can do to a message
+var updateActions = []string{"mark_read", "mark_unread", "favorite", "unfavorite", "archive", "trash", "restore", "spam", "promotion", "inbox"}
 
 func (s *Server) toolUpdate(ctx context.Context, _ *user.User, args json.RawMessage) (any, error) {
 	var a struct {
@@ -377,6 +465,8 @@ func (s *Server) toolUpdate(ctx context.Context, _ *user.User, args json.RawMess
 	}{
 		"mark_read":   {http.MethodPost, s.handleMarkRead},
 		"mark_unread": {http.MethodDelete, s.handleMarkUnread},
+		"favorite":    {http.MethodPost, s.handleSetFavorite(true)},
+		"unfavorite":  {http.MethodDelete, s.handleSetFavorite(false)},
 		"archive":     {http.MethodPost, s.handleArchiveEmail},
 		"trash":       {http.MethodDelete, s.handleDeleteEmail},
 		"restore":     {http.MethodPost, s.handleRestoreEmail},
@@ -386,7 +476,7 @@ func (s *Server) toolUpdate(ctx context.Context, _ *user.User, args json.RawMess
 	}
 	act, ok := actions[a.Action]
 	if !ok {
-		return nil, toolError("action must be one of mark_read, mark_unread, archive, trash, restore, spam, promotion, inbox")
+		return nil, toolError("action must be one of " + strings.Join(updateActions, ", "))
 	}
 	if a.ID == "" {
 		return nil, toolError("id is required")
@@ -396,6 +486,93 @@ func (s *Server) toolUpdate(ctx context.Context, _ *user.User, args json.RawMess
 		return nil, err
 	}
 	return map[string]any{"id": a.ID, "action": a.Action, "status": "done"}, nil
+}
+
+func (s *Server) toolTagEmail(ctx context.Context, u *user.User, args json.RawMessage) (any, error) {
+	var a struct {
+		ID     string   `json:"id"`
+		Add    []string `json:"add"`
+		Remove []string `json:"remove"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	if a.ID == "" {
+		return nil, toolError("id is required")
+	}
+	if len(a.Add)+len(a.Remove) == 0 {
+		return nil, toolError("Name at least one tag in add or remove")
+	}
+	// Before any tag is created for it
+	if _, err := s.emailRepo.GetVisible(ctx, a.ID, viewerFor(u)); err != nil {
+		if errors.Is(err, email.ErrNotFound) {
+			return nil, toolError("Email not found")
+		}
+		return nil, s.internalError(ctx, "load the message", err)
+	}
+	tags, err := s.tagRepo.List(ctx, u.ID)
+	if err != nil {
+		return nil, s.internalError(ctx, "list your tags", err)
+	}
+
+	// Check every name first, so a typo doesn't leave the job half done
+	var remove, add []string // tag IDs
+	for _, name := range a.Remove {
+		t := tag.Find(tags, name)
+		if t == nil {
+			return nil, toolError("No tag named " + strconv.Quote(name) + "; list_tags shows the user's tags")
+		}
+		remove = append(remove, t.ID)
+	}
+	for _, name := range a.Add {
+		if tag.Find(tags, name) != nil {
+			continue
+		}
+		if _, err := tag.NormalizeName(name); err != nil {
+			return nil, toolError(strconv.Quote(name) + " can't be a tag: " + err.Error())
+		}
+	}
+
+	for _, name := range a.Add {
+		t := tag.Find(tags, name)
+		if t == nil {
+			body, _ := json.Marshal(tagRequest{Name: name})
+			res := callAPI(ctx, http.HandlerFunc(s.handleCreateTag), http.MethodPost, "/api/tags", nil, "application/json", bytes.NewReader(body))
+			if err := res.err(); err != nil {
+				return nil, err
+			}
+			var created tag.Tag
+			if err := json.Unmarshal(res.body.Bytes(), &created); err != nil {
+				return nil, s.internalError(ctx, "create the tag", err)
+			}
+			tags = append(tags, created)
+			t = &created
+		}
+		add = append(add, t.ID)
+	}
+
+	change := func(method string, on bool, ids []string) error {
+		for _, id := range ids {
+			target := "/api/emails/" + url.PathEscape(a.ID) + "/tags/" + url.PathEscape(id)
+			res := callAPI(ctx, s.handleTagEmail(on), method, target, map[string]string{"id": a.ID, "tag": id}, "", nil)
+			if err := res.err(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := change(http.MethodDelete, false, remove); err != nil {
+		return nil, err
+	}
+	if err := change(http.MethodPost, true, add); err != nil {
+		return nil, err
+	}
+
+	e, err := s.emailRepo.GetVisible(ctx, a.ID, viewerFor(u))
+	if err != nil {
+		return nil, s.internalError(ctx, "load the message", err)
+	}
+	return map[string]any{"id": a.ID, "tags": tagNames(tags, e.Tags)}, nil
 }
 
 // composeArgs are the fields shared by drafts and sent messages

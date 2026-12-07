@@ -2,6 +2,10 @@
 // Email types matching backend schema
 export type Folder = "inbox" | "sent" | "drafts" | "archive" | "trash" | "spam" | "promotions";
 
+// What a mailbox screen shows: one folder, or the account's favorites or one
+// of its tags, gathered from every folder but the trash
+export type MailView = Folder | "favorites" | "tag";
+
 export interface Email {
   id: string;
   owner_id: string; // account that reads it; "" while no one holds the address
@@ -17,6 +21,9 @@ export interface Email {
   size_bytes: number;
   flags: string[] | null;
   created_at: string;
+  // Your own marks: no other account sees them, and you don't see theirs
+  favorite: boolean;
+  tags: string[] | null; // IDs of your tags on it
 }
 
 export interface EmailListResponse {
@@ -27,7 +34,9 @@ export interface EmailListResponse {
 }
 
 export interface EmailFilters {
-  folder?: Folder;
+  folder?: Folder | "all"; // "all": every folder but the trash
+  favorite?: boolean; // only your favorites
+  tag?: string; // only messages with this tag of yours
   domain?: string;
   owner?: string; // admins: one account's mail
   address?: string; // one inbox
@@ -101,6 +110,21 @@ export interface NewUserInput {
 
 export type UserUpdate = Partial<Pick<User, "email" | "role" | "status">>;
 
+// A name with a color that you put on messages to find them again. Tags are
+// yours alone: nobody else sees them, admins included.
+export interface Tag {
+  id: string;
+  name: string;
+  color: TagColor;
+  created_at: string;
+}
+
+export const TAG_COLORS = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"] as const;
+export type TagColor = (typeof TAG_COLORS)[number];
+export const TAG_NAME_MAX = 40;
+
+export type TagInput = { name: string; color: TagColor };
+
 // A saved subject and body to start a message from, private to its account
 export interface Template {
   id: string;
@@ -120,7 +144,7 @@ export type AgentScope = "mail:read" | "mail:draft" | "mail:modify" | "mail:send
 export const AGENT_SCOPES: { scope: AgentScope; label: string; description: string }[] = [
   { scope: "mail:read", label: "Read mail", description: "List, search and read messages" },
   { scope: "mail:draft", label: "Save drafts", description: "Write drafts for you to review and send" },
-  { scope: "mail:modify", label: "Organize mail", description: "Mark read or unread, archive, trash, restore" },
+  { scope: "mail:modify", label: "Organize mail", description: "Mark read or unread, favorite, tag, archive, trash, restore" },
   { scope: "mail:send", label: "Send mail", description: "Send as your addresses, up to 30 messages an hour" },
 ];
 
@@ -313,6 +337,8 @@ export const MailServiceAPI = {
   listEmails(filters: EmailFilters = {}) {
     const params = new URLSearchParams();
     if (filters.folder) params.set("folder", filters.folder);
+    if (filters.favorite) params.set("favorite", "1");
+    if (filters.tag) params.set("tag", filters.tag);
     if (filters.domain) params.set("domain", filters.domain);
     if (filters.owner) params.set("owner", filters.owner);
     if (filters.address) params.set("address", filters.address);
@@ -346,6 +372,11 @@ export const MailServiceAPI = {
 
   markAsRead: (id: string) => done(`/api/emails/${id}/read`, { method: "POST" }),
   markAsUnread: (id: string) => done(`/api/emails/${id}/read`, { method: "DELETE" }),
+  // Star a message, or take the star off
+  setFavorite: (id: string, on: boolean) => done(`/api/emails/${id}/favorite`, { method: on ? "POST" : "DELETE" }),
+  // Put one of your tags on a message, or take it off
+  setEmailTag: (id: string, tagId: string, on: boolean) =>
+    done(`/api/emails/${id}/tags/${tagId}`, { method: on ? "POST" : "DELETE" }),
 
   /**
    * Inbox messages not yet read, scoped like the inbox listing
@@ -372,6 +403,12 @@ export const MailServiceAPI = {
   createToken: (input: NewAgentToken) =>
     json<{ token: AgentToken; secret: string }>("/api/tokens", { method: "POST", json: input }),
   revokeToken: (id: string) => done(`/api/tokens/${id}`, { method: "DELETE" }),
+
+  // Your tags. Deleting one takes it off its messages; the mail stays.
+  listTags: () => json<Tag[]>("/api/tags"),
+  createTag: (input: TagInput) => json<Tag>("/api/tags", { method: "POST", json: input }),
+  updateTag: (id: string, input: TagInput) => json<Tag>(`/api/tags/${id}`, { method: "PUT", json: input }),
+  deleteTag: (id: string) => done(`/api/tags/${id}`, { method: "DELETE" }),
 
   // Message templates
   listTemplates: () => json<Template[]>("/api/templates"),
@@ -482,6 +519,19 @@ export function notifyUnreadChanged() {
 
 export function isRead(email: Pick<Email, "flags">): boolean {
   return !!email.flags?.includes("read");
+}
+
+// The folder a message is in now, for screens that gather mail from all of
+// them (Favorites, a tag). Same order of precedence as the server's listings.
+export function folderOf(email: Pick<Email, "mailbox" | "flags">): Folder {
+  const has = (flag: string) => !!email.flags?.includes(flag);
+  if (has("deleted")) return "trash";
+  if (email.mailbox === "sent") return "sent";
+  if (email.mailbox === "drafts") return "drafts";
+  if (has("spam")) return "spam";
+  if (has("archived") || email.mailbox === "archive") return "archive";
+  if (has("promotion")) return "promotions";
+  return "inbox";
 }
 
 // A domain can send once its SMTP relay is configured

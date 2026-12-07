@@ -207,7 +207,7 @@ func TestMCPTools(t *testing.T) {
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
 	}
-	if strings.Join(names, ",") != "whoami,search_emails,read_email" {
+	if strings.Join(names, ",") != "whoami,search_emails,list_tags,read_email" {
 		t.Fatalf("reader tools = %v", names)
 	}
 	if res := e.callTool(reader, "send_email", map[string]any{"from": "alice@team.example", "to": []string{"bob@team.example"}}); !res.Result.IsError {

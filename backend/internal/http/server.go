@@ -22,6 +22,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/parser"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
+	"github.com/hdmavani/mailvault/internal/tag"
 	"github.com/hdmavani/mailvault/internal/templates"
 	"github.com/hdmavani/mailvault/internal/user"
 	"github.com/hdmavani/mailvault/pkg/logger"
@@ -37,7 +38,8 @@ type Server struct {
 	settingsRepo *settings.Repository
 	mailboxRepo  *mailbox.Repository
 	templateRepo *templates.Repository
-	filter       *filter.Filter // files arriving mail under Spam or Promotions
+	tagRepo      *tag.Repository // each account's tags and the mail they are on
+	filter       *filter.Filter  // files arriving mail under Spam or Promotions
 	tokenRepo    *apitoken.Repository
 	cfTokens     *cftoken.Store // saved Cloudflare tokens, encrypted
 	authService  *auth.Service
@@ -64,6 +66,7 @@ func New(
 	settingsRepo *settings.Repository,
 	mailboxRepo *mailbox.Repository,
 	templateRepo *templates.Repository,
+	tagRepo *tag.Repository,
 	blocklist *filter.Blocklist,
 	tokenRepo *apitoken.Repository,
 	cfTokens *cftoken.Store,
@@ -82,6 +85,7 @@ func New(
 		settingsRepo: settingsRepo,
 		mailboxRepo:  mailboxRepo,
 		templateRepo: templateRepo,
+		tagRepo:      tagRepo,
 		filter:       &filter.Filter{Blocks: blocklist},
 		tokenRepo:    tokenRepo,
 		cfTokens:     cfTokens,
@@ -165,6 +169,8 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/api/emails/{id}/raw", s.handleGetRawEmail)
 			// Domains the account can use (all of them, for admins)
 			r.Get("/api/domains", s.handleListDomains)
+			// The account's own tags
+			r.Get("/api/tags", s.handleListTags)
 		})
 
 		// Changing flags and folders
@@ -179,6 +185,14 @@ func (s *Server) Routes() http.Handler {
 			r.Post("/api/emails/{id}/inbox", s.handleFileEmail(""))
 			r.Post("/api/emails/{id}/read", s.handleMarkRead)
 			r.Delete("/api/emails/{id}/read", s.handleMarkUnread)
+			// Favorites and tags, the account's own marks on a message
+			r.Post("/api/emails/{id}/favorite", s.handleSetFavorite(true))
+			r.Delete("/api/emails/{id}/favorite", s.handleSetFavorite(false))
+			r.Post("/api/emails/{id}/tags/{tag}", s.handleTagEmail(true))
+			r.Delete("/api/emails/{id}/tags/{tag}", s.handleTagEmail(false))
+			// An agent may add a tag to file mail under; renaming and
+			// deleting tags is for people (below)
+			r.Post("/api/tags", s.handleCreateTag)
 		})
 
 		// Drafts and sending
@@ -207,6 +221,10 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/api/blocked-senders", s.handleListBlocked)
 			r.Post("/api/blocked-senders", s.handleBlockSender)
 			r.Delete("/api/blocked-senders/{id}", s.handleUnblockSender)
+
+			// Renaming, recoloring and deleting tags
+			r.Put("/api/tags/{id}", s.handleUpdateTag)
+			r.Delete("/api/tags/{id}", s.handleDeleteTag)
 
 			// Message templates
 			r.Get("/api/templates", s.handleListTemplates)

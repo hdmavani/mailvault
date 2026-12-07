@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -119,18 +120,43 @@ func (r *Repository) HasMessageID(ctx context.Context, mailbox, messageID string
 	return n > 0, nil
 }
 
-// GetByID retrieves an email by its ID
+// viewerMarks selects one account's marks on the message e: whether it is a
+// favorite of theirs, and the IDs of their tags on it, comma-separated. It
+// takes the account's ID twice.
+const viewerMarks = `EXISTS (SELECT 1 FROM email_favorites f WHERE f.email_id = e.id AND f.user_id = ?),
+		       COALESCE((SELECT GROUP_CONCAT(et.tag_id) FROM email_tags et JOIN tags t ON t.id = et.tag_id
+		                 WHERE et.email_id = e.id AND t.user_id = ?), '')`
+
+// setMarks fills in what viewerMarks selected
+func (e *Email) setMarks(favorite bool, tagIDs string) {
+	e.Favorite = favorite
+	e.Tags = []string{}
+	if tagIDs != "" {
+		e.Tags = strings.Split(tagIDs, ",")
+		sort.Strings(e.Tags)
+	}
+}
+
+// GetByID retrieves an email by its ID, without anyone's favorites or tags
 func (r *Repository) GetByID(ctx context.Context, id string) (*Email, error) {
+	return r.get(ctx, id, "")
+}
+
+// get retrieves an email with the marks of the account viewerID
+func (r *Repository) get(ctx context.Context, id, viewerID string) (*Email, error) {
 	var email Email
 	var recipientsJSON, flagsJSON string
+	var favorite bool
+	var tagIDs string
 
 	var receivedAtStr, createdAtStr string
 	err := r.db.QueryRowContext(ctx, `
-		SELECT id, owner_id, domain, mailbox, message_id, COALESCE(upstream_message_id, ''), sender, recipients,
-		       subject, received_at, file_path, size_bytes, flags, created_at
-		FROM emails
-		WHERE id = ?
-	`, id).Scan(
+		SELECT e.id, e.owner_id, e.domain, e.mailbox, e.message_id, COALESCE(e.upstream_message_id, ''), e.sender, e.recipients,
+		       e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at,
+		       `+viewerMarks+`
+		FROM emails e
+		WHERE e.id = ?
+	`, viewerID, viewerID, id).Scan(
 		&email.ID,
 		&email.OwnerID,
 		&email.Domain,
@@ -145,6 +171,8 @@ func (r *Repository) GetByID(ctx context.Context, id string) (*Email, error) {
 		&email.SizeBytes,
 		&flagsJSON,
 		&createdAtStr,
+		&favorite,
+		&tagIDs,
 	)
 
 	if err == sql.ErrNoRows {
@@ -157,6 +185,7 @@ func (r *Repository) GetByID(ctx context.Context, id string) (*Email, error) {
 	// Parse timestamps
 	email.ReceivedAt = parseTime(receivedAtStr)
 	email.CreatedAt = parseTime(createdAtStr)
+	email.setMarks(favorite, tagIDs)
 
 	// Deserialize JSON fields
 	if err := json.Unmarshal([]byte(recipientsJSON), &email.Recipients); err != nil {
@@ -169,10 +198,11 @@ func (r *Repository) GetByID(ctx context.Context, id string) (*Email, error) {
 	return &email, nil
 }
 
-// GetVisible retrieves an email only if the viewer may read it. Messages
-// the viewer can't see are reported as ErrNotFound so their IDs can't be probed.
+// GetVisible retrieves an email only if the viewer may read it, with the
+// viewer's own favorite and tags on it. Messages the viewer can't see are
+// reported as ErrNotFound so their IDs can't be probed.
 func (r *Repository) GetVisible(ctx context.Context, id string, v Viewer) (*Email, error) {
-	email, err := r.GetByID(ctx, id)
+	email, err := r.get(ctx, id, v.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +226,11 @@ const (
 	notSpam     = `e.flags NOT LIKE '%"spam"%'`
 	isPromotion = `e.flags LIKE '%"promotion"%'`
 	notPromo    = `e.flags NOT LIKE '%"promotion"%'`
+
+	// The viewer's own marks; each takes the viewer's ID, hasTag after the tag's
+	isFavorite = `EXISTS (SELECT 1 FROM email_favorites f WHERE f.email_id = e.id AND f.user_id = ?)`
+	hasTag     = `EXISTS (SELECT 1 FROM email_tags et JOIN tags t ON t.id = et.tag_id
+	                      WHERE et.email_id = e.id AND et.tag_id = ? AND t.user_id = ?)`
 )
 
 // scope builds the FROM ... WHERE part of a listing for filters. ok is false
@@ -254,12 +289,25 @@ func scope(filters Filters) (from string, args []interface{}, ok bool) {
 		where = append(where, "e.mailbox NOT IN ('sent', 'drafts')", notDeleted)
 	case FolderPromotions:
 		where = append(where, isPromotion, notSpam, notArchived, notDeleted)
+	case FolderAll:
+		where = append(where, notDeleted)
 	default: // inbox
 		where = append(where, "e.mailbox NOT IN ('sent', 'drafts', 'archive')", notArchived, notDeleted, notSpam, notPromo)
 	}
 
 	if filters.Unread {
 		where = append(where, notRead)
+	}
+
+	// Marks are per account: an admin listing everyone's mail still filters
+	// by the favorites and tags they set themselves
+	if filters.Favorite {
+		where = append(where, isFavorite)
+		args = append(args, filters.Viewer.UserID)
+	}
+	if filters.TagID != "" {
+		where = append(where, hasTag)
+		args = append(args, filters.TagID, filters.Viewer.UserID)
 	}
 
 	// Handle Search Query
@@ -281,13 +329,15 @@ func (r *Repository) List(ctx context.Context, filters Filters, limit, offset in
 	}
 
 	query := `SELECT e.id, e.owner_id, e.domain, e.mailbox, e.message_id, e.sender, e.recipients,
-	                 e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at` + from
+	                 e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at,
+	                 ` + viewerMarks + from
 	countQuery := "SELECT COUNT(*)" + from
 	countArgs := append([]interface{}{}, args...)
 
 	// Order by received_at DESC
 	query += " ORDER BY e.received_at DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, offset)
+	viewerID := filters.Viewer.UserID
+	args = append(append([]interface{}{viewerID, viewerID}, args...), limit, offset)
 
 	// Execute query
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -302,6 +352,8 @@ func (r *Repository) List(ctx context.Context, filters Filters, limit, offset in
 		var email Email
 		var recipientsJSON, flagsJSON string
 		var receivedAtStr, createdAtStr string
+		var favorite bool
+		var tagIDs string
 
 		err := rows.Scan(
 			&email.ID,
@@ -317,6 +369,8 @@ func (r *Repository) List(ctx context.Context, filters Filters, limit, offset in
 			&email.SizeBytes,
 			&flagsJSON,
 			&createdAtStr,
+			&favorite,
+			&tagIDs,
 		)
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to scan email: %w", err)
@@ -325,6 +379,7 @@ func (r *Repository) List(ctx context.Context, filters Filters, limit, offset in
 		// Parse timestamps
 		email.ReceivedAt = parseTime(receivedAtStr)
 		email.CreatedAt = parseTime(createdAtStr)
+		email.setMarks(favorite, tagIDs)
 
 		// Deserialize JSON fields
 		if err := json.Unmarshal([]byte(recipientsJSON), &email.Recipients); err != nil {
@@ -530,6 +585,32 @@ func (r *Repository) Restore(ctx context.Context, id string) error {
 	return nil
 }
 
+// SetFavorite stars a message for one account, or takes the star off. It is
+// that account's mark alone: others who read the message keep their own.
+func (r *Repository) SetFavorite(ctx context.Context, userID, emailID string, on bool) error {
+	var err error
+	if on {
+		_, err = r.db.ExecContext(ctx,
+			`INSERT OR IGNORE INTO email_favorites (user_id, email_id, created_at) VALUES (?, ?, ?)`,
+			userID, emailID, formatTime(time.Now()))
+	} else {
+		_, err = r.db.ExecContext(ctx,
+			`DELETE FROM email_favorites WHERE user_id = ? AND email_id = ?`, userID, emailID)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to update favorite: %w", err)
+	}
+	return nil
+}
+
+// DeleteFavoritesByUser forgets every favorite of an account that is going away
+func (r *Repository) DeleteFavoritesByUser(ctx context.Context, userID string) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM email_favorites WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("failed to delete favorites: %w", err)
+	}
+	return nil
+}
+
 // SetCategory files a message under the inbox (category ""), Spam
 // (FlagSpam) or Promotions (FlagPromotion), replacing whichever it had.
 // Moving it to the inbox also takes it out of the archive, as a reader who
@@ -665,9 +746,16 @@ func (r *Repository) ClaimMailbox(ctx context.Context, address, ownerID string) 
 	return nil
 }
 
-// Delete permanently removes an email from the database
+// Delete permanently removes an email from the database, along with every
+// account's favorite and tags on it
 func (r *Repository) Delete(ctx context.Context, id string) error {
-	result, err := r.db.ExecContext(ctx, "DELETE FROM emails WHERE id = ?", id)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to delete email: %w", err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, "DELETE FROM emails WHERE id = ?", id)
 	if err != nil {
 		return fmt.Errorf("failed to delete email: %w", err)
 	}
@@ -681,6 +769,15 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("email not found: %s", id)
 	}
 
+	for _, marks := range []string{"email_favorites", "email_tags"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+marks+" WHERE email_id = ?", id); err != nil {
+			return fmt.Errorf("failed to delete email marks: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to delete email: %w", err)
+	}
 	return nil
 }
 

@@ -54,7 +54,7 @@ func folderFromQuery(q url.Values) (string, bool) {
 	}
 
 	switch folder {
-	case email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash, email.FolderSpam, email.FolderPromotions:
+	case email.FolderInbox, email.FolderSent, email.FolderDrafts, email.FolderArchive, email.FolderTrash, email.FolderSpam, email.FolderPromotions, email.FolderAll:
 		return folder, true
 	}
 	return "", false
@@ -85,6 +85,10 @@ func (s *Server) handleListEmails(w http.ResponseWriter, r *http.Request) {
 		Folder:   folder,
 		Query:    query,
 		Unread:   r.URL.Query().Get("unread") == "1" || r.URL.Query().Get("unread") == "true",
+		// The caller's own favorites and tags; with folder=all they are
+		// found wherever the message was filed
+		Favorite: r.URL.Query().Get("favorite") == "1" || r.URL.Query().Get("favorite") == "true",
+		TagID:    r.URL.Query().Get("tag"),
 	}
 
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))

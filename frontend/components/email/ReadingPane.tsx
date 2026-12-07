@@ -18,6 +18,7 @@ import {
     Reply,
     ShieldAlert,
     ShieldCheck,
+    Tag as TagIcon,
     Trash2,
     Undo2,
 } from "lucide-react"
@@ -29,7 +30,11 @@ import { Button } from "@/components/ui/Button"
 import { Skeleton } from "@/components/ui/Skeleton"
 import { EmptyState } from "@/components/ui/EmptyState"
 import { useCompose } from "@/lib/context/ComposeContext"
+import { useTags } from "@/lib/context/TagsContext"
 import { useToast } from "@/components/ui/Toast"
+import { TagChip } from "@/components/tags/TagChip"
+import { TagMenu } from "@/components/tags/TagMenu"
+import { FavoriteButton } from "./FavoriteButton"
 import { MessageBody, type MessageBodyHandle } from "./MessageBody"
 import { printEmail } from "@/lib/print"
 import { HeaderDetails } from "./HeaderDetails"
@@ -43,9 +48,14 @@ interface ReadingPaneProps {
     emailId: string | null
     folder: Folder
     read: boolean
+    // The reader's own marks as the list has them; the message's own when left out
+    favorite?: boolean
+    tags?: string[]
     onClose: () => void
     onAction: (id: string, action: EmailAction) => void
     onToggleRead: (id: string, read: boolean) => void
+    onToggleFavorite: (id: string, on: boolean) => void
+    onToggleTag: (id: string, tagId: string, on: boolean) => void
 }
 
 interface LoadedMessage {
@@ -116,7 +126,18 @@ function attachmentSize(att: Attachment) {
 const primaryAction = "bg-brand/10 text-brand hover:bg-brand/15 hover:text-brand"
 const dangerAction = "text-destructive hover:bg-destructive/10 hover:text-destructive"
 
-export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggleRead }: ReadingPaneProps) {
+export function ReadingPane({
+    emailId,
+    folder,
+    read,
+    favorite,
+    tags,
+    onClose,
+    onAction,
+    onToggleRead,
+    onToggleFavorite,
+    onToggleTag,
+}: ReadingPaneProps) {
     const [message, setMessage] = useState<LoadedMessage | null>(null)
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -130,6 +151,7 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
     // Set once a message is shown; Ctrl/Cmd+P calls it
     const printRef = useRef<(() => void) | null>(null)
     const { openCompose, openDraft } = useCompose()
+    const { byId: tagById } = useTags()
     const toast = useToast()
 
     useEffect(() => {
@@ -226,6 +248,13 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
     // Only the sender's own copy carries Bcc; received mail never does
     const blindCopied = names(parsed.bcc)
     const subject = parsed.subject || decodeMimeWords(email.subject) || "(no subject)"
+
+    // A draft is replaced each time it is saved, so marks on one wouldn't last
+    const canMark = folder !== "drafts"
+    const isFavorite = favorite ?? email.favorite
+    const tagIds = tags ?? email.tags ?? []
+    // Tags deleted while the message was open have no entry any more
+    const messageTags = tagIds.map(tagById).filter((t) => t !== undefined)
 
     const reply = () => {
         // Replying to sent mail continues the thread with its recipient
@@ -462,7 +491,39 @@ export function ReadingPane({ emailId, folder, read, onClose, onAction, onToggle
 
             <div className="min-h-0 flex-1 overflow-y-auto">
                 <article className="px-5 py-6 md:px-8">
-                    <h1 className="text-xl font-semibold leading-snug">{translatedSubject ?? subject}</h1>
+                    <div className="flex items-start justify-between gap-3">
+                        <h1 className="min-w-0 text-xl font-semibold leading-snug">{translatedSubject ?? subject}</h1>
+                        {canMark && (
+                            <FavoriteButton
+                                on={isFavorite}
+                                onToggle={(on) => onToggleFavorite(email.id, on)}
+                                className="-mr-1.5 -mt-0.5 h-8 w-8"
+                            />
+                        )}
+                    </div>
+
+                    {/* Your tags on this message; only you see them */}
+                    {canMark && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                            {messageTags.map((t) => (
+                                <TagChip key={t.id} tag={t} onRemove={() => onToggleTag(email.id, t.id, false)} />
+                            ))}
+                            <TagMenu
+                                selected={tagIds}
+                                onToggle={(tagId, on) => onToggleTag(email.id, tagId, on)}
+                                trigger={
+                                    <button
+                                        type="button"
+                                        title="Tag this message to find it again"
+                                        className="inline-flex h-[22px] items-center gap-1 rounded-full border border-dashed border-foreground/20 px-2 text-xs text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground"
+                                    >
+                                        <TagIcon className="h-3 w-3" />
+                                        Tag
+                                    </button>
+                                }
+                            />
+                        </div>
+                    )}
 
                     {/* Who it's from carries the weight; everything else waits behind Details */}
                     <div className="mt-5 flex items-start gap-3">

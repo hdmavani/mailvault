@@ -34,6 +34,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/mailstore"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
+	"github.com/hdmavani/mailvault/internal/tag"
 	"github.com/hdmavani/mailvault/internal/templates"
 	"github.com/hdmavani/mailvault/internal/user"
 	"github.com/hdmavani/mailvault/pkg/logger"
@@ -48,6 +49,7 @@ type testEnv struct {
 	domains  *domain.Repository
 	mailRoot string
 	srv      *Server
+	db       *db.DB
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -83,11 +85,11 @@ func newTestEnv(t *testing.T) *testEnv {
 	tokens := apitoken.NewRepository(database)
 	srv := New(cfg, logger.New("ERROR"),
 		email.NewRepository(database.DB), users, domains,
-		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database), filter.NewBlocklist(database),
+		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database), tag.NewRepository(database), filter.NewBlocklist(database),
 		tokens, cftoken.NewStore(database, testSealer(t)), auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 
-	return &testEnv{t: t, handler: srv.Routes(), users: users, domains: domains, mailRoot: cfg.Storage.Root, srv: srv}
+	return &testEnv{t: t, handler: srv.Routes(), users: users, domains: domains, mailRoot: cfg.Storage.Root, srv: srv, db: database}
 }
 
 func (e *testEnv) do(method, path, token string, body any) *httptest.ResponseRecorder {
@@ -365,6 +367,10 @@ func TestFolders(t *testing.T) {
 	if len(archived) != 1 || archived[0].Mailbox != "me@carol.example" {
 		t.Fatalf("archive = %+v, want the message with its mailbox intact", archived)
 	}
+	// "all" is every folder but the trash
+	if n := len(e.list(token, "?folder=all")); n != 1 {
+		t.Errorf("all mail has %d messages with one archived, want 1", n)
+	}
 
 	e.expect(e.do(http.MethodPost, "/api/emails/"+id+"/restore", token, nil), http.StatusOK, nil)
 	if n := len(e.list(token, "")); n != 1 {
@@ -377,6 +383,9 @@ func TestFolders(t *testing.T) {
 	}
 	if n := len(e.list(token, "?folder=trash")); n != 1 {
 		t.Errorf("trash has %d messages, want 1", n)
+	}
+	if n := len(e.list(token, "?folder=all")); n != 0 {
+		t.Errorf("all mail has %d messages with one in the trash, want 0", n)
 	}
 
 	if rec := e.do(http.MethodGet, "/api/emails?folder=junk", token, nil); rec.Code != http.StatusBadRequest {

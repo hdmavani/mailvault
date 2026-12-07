@@ -61,6 +61,7 @@ var migrations = []string{
 	"migrations/000012_cloudflare_tokens.up.sql",
 	"migrations/000013_blocked_senders.up.sql",
 	"migrations/000014_sessions.up.sql",
+	"migrations/000015_favorites_tags.up.sql",
 }
 
 // RunMigrations executes database migrations

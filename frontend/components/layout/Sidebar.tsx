@@ -1,8 +1,8 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { Suspense, useCallback, useEffect, useState } from "react"
 import Link from "next/link"
-import { usePathname, useRouter } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import {
     Archive,
     ChevronRight,
@@ -18,6 +18,7 @@ import {
     Send,
     Settings,
     ShieldAlert,
+    Star,
     Sun,
     Tag,
     Trash2,
@@ -35,11 +36,15 @@ import { segmentItem, segmentTrack } from "@/components/ui/Segmented"
 import { useAuth } from "@/lib/context/AuthContext"
 import { useDomain } from "@/lib/context/DomainContext"
 import { useCompose } from "@/lib/context/ComposeContext"
+import { useTags } from "@/lib/context/TagsContext"
 import { useTheme, type Theme } from "@/components/layout/ThemeProvider"
 import { NewInboxDialog } from "@/components/layout/NewInboxDialog"
+import { TagDialog } from "@/components/tags/TagDialog"
+import { TagDot } from "@/components/tags/TagChip"
 
 const folders = [
     { href: "/", label: "Inbox", icon: Inbox },
+    { href: "/favorites", label: "Favorites", icon: Star },
     { href: "/promotions", label: "Promotions", icon: Tag },
     { href: "/sent", label: "Sent", icon: Send },
     { href: "/drafts", label: "Drafts", icon: FileText },
@@ -232,6 +237,55 @@ function InboxItem({ inbox, active, showOwner, onClick }: { inbox: InboxInfo; ac
     )
 }
 
+// The page that lists one tag's messages
+const TAG_ROUTE = "/tagged"
+
+const sectionLabel = "px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80"
+
+// Your tags, each opening the messages that carry it, and a way to make
+// one. The open tag is named in the query string, which a static page only
+// knows in the browser, hence the Suspense around this.
+function TagNav() {
+    const pathname = usePathname()
+    const open = useSearchParams().get("tag")
+    const { tags } = useTags()
+    const [creating, setCreating] = useState(false)
+
+    return (
+        <div>
+            <p className={sectionLabel}>Tags</p>
+            <div className="space-y-0.5">
+                {tags.map((t) => {
+                    const active = pathname === TAG_ROUTE && open === t.id
+                    return (
+                        <Link
+                            key={t.id}
+                            href={`${TAG_ROUTE}?tag=${t.id}`}
+                            aria-current={active ? "page" : undefined}
+                            className={cn(rowClass(active), "h-8")}
+                        >
+                            {/* Centered in the width an icon takes, so names line up with the folders */}
+                            <span className="flex h-4 w-4 shrink-0 items-center justify-center">
+                                <TagDot color={t.color} />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{t.name}</span>
+                        </Link>
+                    )
+                })}
+                <button
+                    type="button"
+                    onClick={() => setCreating(true)}
+                    className="flex h-7 w-full items-center gap-2.5 rounded-md px-2 text-left text-xs text-muted-foreground/80 transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                >
+                    <Plus className="h-4 w-4 p-px" />
+                    New tag
+                </button>
+            </div>
+            {creating && <TagDialog onClose={() => setCreating(false)} />}
+        </div>
+    )
+}
+
 const themes: { value: Theme; label: string; icon: LucideIcon }[] = [
     { value: "light", label: "Light", icon: Sun },
     { value: "dark", label: "Dark", icon: Moon },
@@ -300,7 +354,7 @@ export function Sidebar() {
     const { inboxes, refresh: refreshInboxes } = useInboxes()
     const [newInboxFor, setNewInboxFor] = useState<Domain | null>(null)
 
-    const onMailRoute = folders.some((f) => f.href === pathname)
+    const onMailRoute = pathname === TAG_ROUTE || folders.some((f) => f.href === pathname)
 
     // Picking a domain anywhere should show that domain's mail
     const pickDomain = (domain: typeof currentDomain) => {
@@ -338,9 +392,13 @@ export function Sidebar() {
                     ))}
                 </div>
 
+                <Suspense>
+                    <TagNav />
+                </Suspense>
+
                 {domains.length > 0 && (domains.length > 1 || inboxes.length > 0 || isAdmin) && (
                     <div>
-                        <p className="px-2 pb-1.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground/80">Domains</p>
+                        <p className={sectionLabel}>Domains</p>
                         <div className="space-y-0.5">
                             {domains.length > 1 && (
                                 <button type="button" onClick={() => pickDomain(null)} className={cn(rowClass(!currentDomain), "h-8")}>

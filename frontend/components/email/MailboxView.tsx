@@ -2,16 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, RefreshCw, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw, Search, Tags, X } from "lucide-react";
 
-import { MAIL_CHANGED, MailServiceAPI, isRead, notifyUnreadChanged, type Email, type Folder } from "@/lib/api";
+import { MAIL_CHANGED, MailServiceAPI, folderOf, isRead, notifyUnreadChanged, type Email, type EmailListResponse, type Folder, type MailView } from "@/lib/api";
 import { errorMessage, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useDomain } from "@/lib/context/DomainContext";
 import { useAuth } from "@/lib/context/AuthContext";
+import { useTags } from "@/lib/context/TagsContext";
+import { TagDot } from "@/components/tags/TagChip";
 import { useToast } from "@/components/ui/Toast";
 import { useConfirm } from "@/components/ui/Confirm";
 import { Button } from "@/components/ui/Button";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { Input } from "@/components/ui/Input";
 import { segmentItem, segmentTrack } from "@/components/ui/Segmented";
 import { EmailList } from "./EmailList";
@@ -22,7 +25,7 @@ const PAGE_SIZE = 50;
 // New mail is picked up on this interval while the tab is visible
 const POLL_INTERVAL_MS = 60_000;
 
-const titles: Record<Folder, string> = {
+const titles: Record<MailView, string> = {
   inbox: "Inbox",
   sent: "Sent",
   drafts: "Drafts",
@@ -30,6 +33,8 @@ const titles: Record<Folder, string> = {
   trash: "Trash",
   spam: "Spam",
   promotions: "Promotions",
+  favorites: "Favorites",
+  tag: "Tag", // until the tag's own name is known
 };
 
 const confirmations: Record<EmailAction, string> = {
@@ -41,16 +46,24 @@ const confirmations: Record<EmailAction, string> = {
   inbox: "Moved to Inbox",
 };
 
-export function MailboxView({ folder }: { folder: Folder }) {
+// One folder's mail, or with folder "favorites" or "tag" (the tag named by
+// ?tag=) the messages you marked, gathered from every folder but the trash
+export function MailboxView({ folder: view }: { folder: MailView }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const query = searchParams.get("q") || "";
+  const gathered = view === "favorites" || view === "tag";
+  const tagId = view === "tag" ? searchParams.get("tag") || "" : "";
+  const { byId: tagById, loaded: tagsLoaded } = useTags();
+  const tag = tagById(tagId);
+  // The link names a tag this account doesn't have: deleted, or cut short
+  const tagGone = view === "tag" && tagsLoaded && !tag;
   // Admins can narrow any folder to one account's mail (from Admin, "View mail")
   const owner = searchParams.get("owner") || undefined;
   const ownerName = searchParams.get("name") || "one account";
   // Sent mail and drafts are always read, so the filter only applies elsewhere
-  const canFilterUnread = folder !== "sent" && folder !== "drafts";
+  const canFilterUnread = view !== "sent" && view !== "drafts";
   const unreadOnly = canFilterUnread && searchParams.get("unread") === "1";
   const { currentDomain, currentInbox, setCurrentInbox } = useDomain();
   const address = currentInbox ?? undefined;
@@ -67,10 +80,13 @@ export function MailboxView({ folder }: { folder: Folder }) {
 
   // UI State
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The open message as last seen in the list. A reload can drop it from the
+  // list (its star came off in Favorites, say) while it stays open.
+  const [kept, setKept] = useState<Email | null>(null);
   const [search, setSearch] = useState(query);
 
   // Paging resets whenever the listing itself changes
-  const listKey = `${folder}|${query}|${domainId ?? ""}|${address ?? ""}|${owner ?? ""}|${unreadOnly}`;
+  const listKey = `${view}|${tagId}|${query}|${domainId ?? ""}|${address ?? ""}|${owner ?? ""}|${unreadOnly}`;
   const [page, setPage] = useState({ key: listKey, offset: 0 });
   const offset = page.key === listKey ? page.offset : 0;
 
@@ -90,7 +106,23 @@ export function MailboxView({ folder }: { folder: Folder }) {
     quietReload.current = false;
     setError(null);
 
-    MailServiceAPI.listEmails({ folder, q: query || undefined, domain: domainId, address, owner, unread: unreadOnly, limit: PAGE_SIZE, offset })
+    // A tag screen without a tag (a link cut short) has nothing to list
+    const listing: Promise<Pick<EmailListResponse, "emails" | "total">> =
+      view === "tag" && !tagId
+        ? Promise.resolve({ emails: [], total: 0 })
+        : MailServiceAPI.listEmails({
+            folder: gathered ? "all" : view,
+            favorite: view === "favorites",
+            tag: tagId || undefined,
+            q: query || undefined,
+            domain: domainId,
+            address,
+            owner,
+            unread: unreadOnly,
+            limit: PAGE_SIZE,
+            offset,
+          });
+    listing
       .then((res) => {
         if (cancelled) return;
         setEmails(res.emails ?? []);
@@ -108,7 +140,7 @@ export function MailboxView({ folder }: { folder: Folder }) {
     return () => {
       cancelled = true;
     };
-  }, [folder, query, domainId, address, owner, unreadOnly, offset, reloadKey]);
+  }, [view, gathered, tagId, query, domainId, address, owner, unreadOnly, offset, reloadKey]);
 
   // Sending mail elsewhere in the app (compose) refreshes this list
   useEffect(() => {
@@ -158,18 +190,50 @@ export function MailboxView({ folder }: { folder: Folder }) {
     router.replace(qs ? `${pathname}?${qs}` : pathname);
   };
 
+  // Changes one message here, ahead of the server's answer
+  const patch = (id: string, change: (e: Email) => Email) => {
+    setEmails((list) => list.map((e) => (e.id === id ? change(e) : e)));
+    setKept((e) => (e?.id === id ? change(e) : e));
+  };
+
   const setRead = (id: string, read: boolean) => {
-    setEmails((list) =>
-      list.map((e) => {
-        if (e.id !== id) return e;
-        const flags = (e.flags ?? []).filter((f) => f !== "read" && f !== "seen");
-        return { ...e, flags: read ? [...flags, "read"] : flags };
-      })
-    );
+    patch(id, (e) => {
+      const flags = (e.flags ?? []).filter((f) => f !== "read" && f !== "seen");
+      return { ...e, flags: read ? [...flags, "read"] : flags };
+    });
+  };
+
+  // Favorites and tags are the reader's own marks. In Favorites or a tag's
+  // list, a message whose mark comes off stays until the next refresh, so a
+  // slip is undone with one more click.
+  const handleToggleFavorite = async (id: string, on: boolean) => {
+    patch(id, (e) => ({ ...e, favorite: on }));
+    try {
+      await MailServiceAPI.setFavorite(id, on);
+    } catch (err) {
+      patch(id, (e) => ({ ...e, favorite: !on }));
+      toast({ title: "That didn't work", description: errorMessage(err), tone: "error" });
+    }
+  };
+
+  const handleToggleTag = async (id: string, changed: string, on: boolean) => {
+    const set = (present: boolean) =>
+      patch(id, (e) => {
+        const others = (e.tags ?? []).filter((t) => t !== changed);
+        return { ...e, tags: present ? [...others, changed] : others };
+      });
+    set(on);
+    try {
+      await MailServiceAPI.setEmailTag(id, changed, on);
+    } catch (err) {
+      set(!on);
+      toast({ title: "That didn't work", description: errorMessage(err), tone: "error" });
+    }
   };
 
   const handleSelect = (id: string) => {
     setSelectedId(id);
+    setKept(emails.find((e) => e.id === id) ?? null);
 
     // Opening a message marks it read, optimistically. An admin looking at
     // another account's mail leaves it unread for its owner.
@@ -211,10 +275,16 @@ export function MailboxView({ folder }: { folder: Folder }) {
       if (!ok) return;
     }
 
+    // Favorites and tags show a message wherever it is filed, so there it
+    // only leaves the list for the trash
+    const leaves = !gathered || action === "delete" || action === "destroy";
+
     // Optimistic update
-    setEmails((list) => list.filter((e) => e.id !== id));
-    setTotal((t) => Math.max(0, t - 1));
-    if (selectedId === id) setSelectedId(null);
+    if (leaves) {
+      setEmails((list) => list.filter((e) => e.id !== id));
+      setTotal((t) => Math.max(0, t - 1));
+      if (selectedId === id) setSelectedId(null);
+    }
 
     try {
       if (action === "archive") await MailServiceAPI.archiveEmail(id);
@@ -225,13 +295,16 @@ export function MailboxView({ folder }: { folder: Folder }) {
       if (action === "inbox") await MailServiceAPI.fileEmail(id, "inbox");
       toast({ title: confirmations[action] });
       notifyUnreadChanged();
+      if (!leaves) reload(true); // Its folder changed; show where it is now
     } catch (err) {
       toast({ title: "That didn't work", description: errorMessage(err), tone: "error" });
       reload(true); // Revert
     }
   };
 
-  const selectedEmail = emails.find((e) => e.id === selectedId);
+  const selectedEmail = emails.find((e) => e.id === selectedId) ?? (kept?.id === selectedId ? kept : undefined);
+  // What the reader can do with a message depends on the folder it is in
+  const openFolder: Folder = !gathered ? view : selectedEmail ? folderOf(selectedEmail) : "inbox";
 
   const goTo = (nextOffset: number) => setPage({ key: listKey, offset: nextOffset });
 
@@ -247,7 +320,10 @@ export function MailboxView({ folder }: { folder: Folder }) {
         <header className="shrink-0 space-y-2.5 px-4 pb-2 pt-2.5">
           <div className="flex h-7 items-center justify-between gap-2">
             <div className="flex min-w-0 items-baseline gap-2">
-              <h1 className="text-[15px] font-semibold">{titles[folder]}</h1>
+              <h1 className="flex min-w-0 items-center gap-2 text-[15px] font-semibold">
+                {tag && <TagDot color={tag.color} className="h-2.5 w-2.5" />}
+                <span className="truncate">{tag?.name ?? titles[view]}</span>
+              </h1>
               {currentDomain && (
                 <span className="truncate text-[13px] text-muted-foreground">{currentDomain.name}</span>
               )}
@@ -323,15 +399,22 @@ export function MailboxView({ folder }: { folder: Folder }) {
             <div className="m-4 rounded-md border border-destructive/25 bg-destructive/5 px-3 py-2 text-[13px] text-destructive">
               Couldn&apos;t load messages: {error}
             </div>
+          ) : tagGone ? (
+            <EmptyState
+              icon={Tags}
+              title="This tag isn't here any more"
+              description="It was deleted, or the link is out of date. Your tags are listed in the sidebar."
+            />
           ) : (
             <EmailList
               emails={emails}
-              folder={folder}
+              folder={view}
               loading={loading}
               searchTerm={query}
               unreadOnly={unreadOnly}
               selectedId={selectedId}
               onSelect={handleSelect}
+              onToggleFavorite={handleToggleFavorite}
             />
           )}
         </div>
@@ -357,11 +440,15 @@ export function MailboxView({ folder }: { folder: Folder }) {
       <section className={cn("min-w-0 flex-1", !selectedId && "hidden md:block")}>
         <ReadingPane
           emailId={selectedId}
-          folder={folder}
+          folder={openFolder}
           read={selectedEmail ? isRead(selectedEmail) : true}
+          favorite={selectedEmail?.favorite}
+          tags={selectedEmail?.tags ?? undefined}
           onClose={() => setSelectedId(null)}
           onAction={handleAction}
           onToggleRead={handleToggleRead}
+          onToggleFavorite={handleToggleFavorite}
+          onToggleTag={handleToggleTag}
         />
       </section>
     </div>

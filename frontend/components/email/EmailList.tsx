@@ -1,19 +1,20 @@
 "use client"
 
-import { Archive, CheckCheck, FileText, Inbox, Search, Send, ShieldCheck, Tag, Trash2 } from "lucide-react"
+import { Archive, CheckCheck, FileText, Inbox, Search, Send, ShieldCheck, Star, Tag, Tags, Trash2 } from "lucide-react"
 import { EmailListItem } from "./EmailListItem"
-import { Email, type Folder } from "@/lib/api"
+import { Email, folderOf, type MailView } from "@/lib/api"
 import { Skeleton } from "@/components/ui/Skeleton"
 import { EmptyState } from "@/components/ui/EmptyState"
 
 interface EmailListProps {
     emails: Email[]
-    folder: Folder
+    folder: MailView
     loading?: boolean
     searchTerm?: string
     unreadOnly?: boolean
     selectedId?: string | null
     onSelect?: (id: string) => void
+    onToggleFavorite?: (id: string, on: boolean) => void
 }
 
 const empty = {
@@ -24,6 +25,8 @@ const empty = {
     trash: { icon: Trash2, title: "Trash is empty", description: "Deleted messages stay here until you delete them forever." },
     spam: { icon: ShieldCheck, title: "No spam", description: "Mail from senders you block, and mail that fails sender checks, is kept here." },
     promotions: { icon: Tag, title: "No promotions", description: "Newsletters and marketing mail are sorted here, away from your inbox." },
+    favorites: { icon: Star, title: "No favorites yet", description: "Star a message to keep it here, whichever folder it ends up in. Only you see your favorites." },
+    tag: { icon: Tags, title: "Nothing has this tag", description: "Open a message and choose Tag to put it here." },
 }
 
 export function EmailList({
@@ -34,7 +37,10 @@ export function EmailList({
     unreadOnly,
     selectedId,
     onSelect,
+    onToggleFavorite,
 }: EmailListProps) {
+    // Favorites and tags gather mail from every folder
+    const gathered = folder === "favorites" || folder === "tag"
 
     if (loading) {
         return (
@@ -59,12 +65,12 @@ export function EmailList({
                 <EmptyState
                     icon={Search}
                     title="No results"
-                    description={<>Nothing in this folder matches &ldquo;{searchTerm}&rdquo;.</>}
+                    description={<>Nothing here matches &ldquo;{searchTerm}&rdquo;.</>}
                 />
             )
         }
         if (unreadOnly) {
-            return <EmptyState icon={CheckCheck} title="No unread mail" description="Everything in this folder has been read." />
+            return <EmptyState icon={CheckCheck} title="No unread mail" description="Everything here has been read." />
         }
         return <EmptyState {...empty[folder]} />
     }
@@ -75,9 +81,11 @@ export function EmailList({
                 <EmailListItem
                     key={email.id}
                     email={email}
-                    folder={folder}
+                    folder={gathered ? folderOf(email) : folder}
+                    showFolder={gathered}
                     isSelected={selectedId === email.id}
                     onClick={() => onSelect?.(email.id)}
+                    onToggleFavorite={onToggleFavorite && ((on) => onToggleFavorite(email.id, on))}
                 />
             ))}
         </div>

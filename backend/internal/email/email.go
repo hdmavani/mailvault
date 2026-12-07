@@ -18,6 +18,9 @@ const (
 	// Filed on arrival by internal/filter, or moved there by the reader
 	FolderSpam       = "spam"
 	FolderPromotions = "promotions"
+	// Every folder except the trash, sent mail and drafts included. Favorites
+	// and tags are looked up here, wherever the message was filed since.
+	FolderAll = "all"
 )
 
 // Flags that file a message under Spam or Promotions (internal/filter sets
@@ -43,6 +46,10 @@ type Email struct {
 	SizeBytes         int64     `json:"size_bytes"`          // Email size in bytes
 	Flags             []string  `json:"flags"`               // ["read", "archived", "deleted"]
 	CreatedAt         time.Time `json:"created_at"`          // Database record creation time
+
+	// The marks of the account asking, never anyone else's (see Viewer)
+	Favorite bool     `json:"favorite"` // The viewer starred it
+	Tags     []string `json:"tags"`     // IDs of the viewer's tags on it
 }
 
 // Viewer is who is asking for mail: one account, which sees only its own
@@ -65,9 +72,13 @@ type Filters struct {
 	// One inbox: mail received at this address, or for sent and drafts,
 	// sent from it. Lowercase.
 	Address string
-	Folder  string // inbox (default), sent, drafts, archive, trash, spam or promotions
+	Folder  string // inbox (default), sent, drafts, archive, trash, spam, promotions or all
 	Query   string // Search query
 	Unread  bool   // Only messages without the "read" flag
+	// Only the viewer's favorites, or the messages carrying one of the
+	// viewer's tags. Another account's tag ID matches nothing.
+	Favorite bool
+	TagID    string
 	// Admins only: just the mail they read themselves, on their own addresses
 	// or ones no one holds, leaving out other accounts' messages
 	Personal bool
