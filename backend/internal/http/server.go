@@ -171,6 +171,9 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/api/inboxes", s.handleListInboxes)
 			r.Get("/api/emails/{id}", s.handleGetEmail)
 			r.Get("/api/emails/{id}/raw", s.handleGetRawEmail)
+			// A message decoded for the mobile apps, and its attachments
+			r.Get("/api/emails/{id}/content", s.handleGetEmailContent)
+			r.Get("/api/emails/{id}/attachments/{index}", s.handleGetAttachment)
 			// Domains the account can use (all of them, for admins)
 			r.Get("/api/domains", s.handleListDomains)
 			// The account's own tags

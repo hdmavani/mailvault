@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -71,5 +73,70 @@ func TestReadTextHTMLOnlyAndTruncation(t *testing.T) {
 	}
 	if m.Text != "One" || !m.Truncated {
 		t.Fatalf("truncated text = %q (%v)", m.Text, m.Truncated)
+	}
+}
+
+const contentFixture = "From: a@example.org\r\nTo: b@example.org\r\nSubject: Plans\r\nMIME-Version: 1.0\r\n" +
+	"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n" +
+	"--m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n" +
+	"--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>See <img src=\"cid:logo@x\"></p>\r\n" +
+	"--r\r\nContent-Type: image/png\r\nContent-ID: <logo@x>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw==\r\n" +
+	"--r--\r\n" +
+	"--m\r\nContent-Type: text/csv; name=\"q1.csv\"\r\nContent-Disposition: attachment; filename=\"q1.csv\"\r\n\r\na,b\r\n1,2\r\n" +
+	"--m--\r\n"
+
+func TestReadContentKeepsHTMLAndNumbersAttachments(t *testing.T) {
+	c, err := ReadContent(strings.NewReader(contentFixture))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.HTML, `<img src="cid:logo@x">`) {
+		t.Fatalf("html = %q", c.HTML)
+	}
+	if c.Text != "See" || !c.FromHTML {
+		t.Fatalf("text = %q (from html %v)", c.Text, c.FromHTML)
+	}
+	if len(c.Attachments) != 2 {
+		t.Fatalf("attachments = %+v", c.Attachments)
+	}
+	logo, csv := c.Attachments[0], c.Attachments[1]
+	if logo.Index != 0 || logo.ContentID != "logo@x" || logo.ContentType != "image/png" || logo.SizeBytes != 4 {
+		t.Errorf("logo = %+v", logo)
+	}
+	if csv.Index != 1 || csv.Filename != "q1.csv" || csv.SizeBytes != 8 {
+		t.Errorf("csv = %+v", csv)
+	}
+}
+
+func TestOpenAttachment(t *testing.T) {
+	var got Attachment
+	var body []byte
+	err := OpenAttachment(strings.NewReader(contentFixture), 1, func(a Attachment, r io.Reader) error {
+		got = a
+		var err error
+		body, err = io.ReadAll(r)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Filename != "q1.csv" || got.Index != 1 || string(body) != "a,b\r\n1,2" {
+		t.Fatalf("attachment %+v body %q", got, body)
+	}
+
+	err = OpenAttachment(strings.NewReader(contentFixture), 0, func(a Attachment, r io.Reader) error {
+		body, _ = io.ReadAll(r)
+		return nil
+	})
+	if err != nil || string(body) != "\x89PNG" {
+		t.Fatalf("logo: %v %q", err, body)
+	}
+
+	for _, i := range []int{-1, 2} {
+		called := false
+		err := OpenAttachment(strings.NewReader(contentFixture), i, func(Attachment, io.Reader) error { called = true; return nil })
+		if !errors.Is(err, ErrNoAttachment) || called {
+			t.Errorf("index %d: err %v called %v", i, err, called)
+		}
 	}
 }

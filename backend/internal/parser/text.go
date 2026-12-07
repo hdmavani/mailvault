@@ -2,6 +2,7 @@ package parser
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -24,9 +25,11 @@ const (
 
 // Attachment describes a part of a message that isn't its body text
 type Attachment struct {
+	Index       int    `json:"index"` // position among the message's attachments, for OpenAttachment
 	Filename    string `json:"filename"`
 	ContentType string `json:"content_type"`
-	SizeBytes   int    `json:"size_bytes"` // decoded size
+	SizeBytes   int    `json:"size_bytes"`           // decoded size
+	ContentID   string `json:"content_id,omitempty"` // without <>; HTML refers to it as cid:
 }
 
 // Message is the readable content of an email: its headers decoded, its body
@@ -51,6 +54,20 @@ type Message struct {
 // reader. The text keeps at most maxChars characters (0: no limit). Nothing
 // in the message is run or fetched; HTML is reduced to its text.
 func ReadText(r io.Reader, maxChars int) (*Message, error) {
+	m, err := readMessage(r, nil)
+	if err != nil {
+		return nil, err
+	}
+	if maxChars > 0 && utf8.RuneCountInString(m.Text) > maxChars {
+		m.Text = string([]rune(m.Text)[:maxChars])
+		m.Truncated = true
+	}
+	return m, nil
+}
+
+// readMessage parses headers, text and attachments; seen, when set, gets the
+// walker afterwards for what Message doesn't carry
+func readMessage(r io.Reader, seen func(*walker)) (*Message, error) {
 	msg, err := mail.ReadMessage(io.LimitReader(r, maxTextInput))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse email: %w", err)
@@ -69,7 +86,7 @@ func ReadText(r io.Reader, maxChars int) (*Message, error) {
 		Date:       h.Get("Date"),
 	}
 
-	w := &walker{}
+	w := &walker{want: -1}
 	w.walk(h, msg.Body, 0)
 
 	switch {
@@ -80,12 +97,54 @@ func ReadText(r io.Reader, maxChars int) (*Message, error) {
 		out.FromHTML = true
 	}
 	out.Text = strings.TrimSpace(strings.ReplaceAll(out.Text, "\r\n", "\n"))
-	if maxChars > 0 && utf8.RuneCountInString(out.Text) > maxChars {
-		out.Text = string([]rune(out.Text)[:maxChars])
-		out.Truncated = true
-	}
 	out.Attachments = w.attachments
+	if seen != nil {
+		seen(w)
+	}
 	return out, nil
+}
+
+// Content is a message as an app shows it: Message, plus the HTML body as the
+// sender wrote it. The HTML is not cleaned here; whoever renders it must keep
+// scripts and remote content out (the apps render it in a locked-down view).
+type Content struct {
+	Message
+	HTML string `json:"html,omitempty"`
+}
+
+// ReadContent parses a raw RFC 822 message for a mail app: decoded headers,
+// the plain-text body (reduced from the HTML when there is none), the HTML
+// body, and the attachments, which OpenAttachment opens by index
+func ReadContent(r io.Reader) (*Content, error) {
+	var w *walker
+	m, err := readMessage(r, func(ww *walker) { w = ww })
+	if err != nil {
+		return nil, err
+	}
+	return &Content{Message: *m, HTML: w.html}, nil
+}
+
+// ErrNoAttachment means the message has no attachment at the index asked for
+var ErrNoAttachment = errors.New("no such attachment")
+
+// OpenAttachment finds the attachment at index (as ReadContent numbers them)
+// and calls open with its description and its decoded content. Size is not
+// known yet when open is called, so it is 0. Returns ErrNoAttachment when
+// there is none at index, or what open returned.
+func OpenAttachment(r io.Reader, index int, open func(Attachment, io.Reader) error) error {
+	if index < 0 {
+		return ErrNoAttachment
+	}
+	msg, err := mail.ReadMessage(io.LimitReader(r, maxTextInput))
+	if err != nil {
+		return fmt.Errorf("failed to parse email: %w", err)
+	}
+	w := &walker{want: index, open: open}
+	w.walk(msg.Header, msg.Body, 0)
+	if !w.found {
+		return ErrNoAttachment
+	}
+	return w.openErr
 }
 
 // header is the part of a MIME header the walker reads
@@ -97,9 +156,24 @@ type walker struct {
 	parts       int
 	plain, html string
 	attachments []Attachment
+
+	// With want >= 0 the walker looks for that attachment only, hands it to
+	// open and stops
+	want    int
+	open    func(Attachment, io.Reader) error
+	found   bool
+	openErr error
+}
+
+// stop reports whether the walk is over
+func (w *walker) stop() bool {
+	return w.parts > maxMIMEParts || w.found
 }
 
 func (w *walker) walk(h header, body io.Reader, depth int) {
+	if w.stop() {
+		return
+	}
 	w.parts++
 	if w.parts > maxMIMEParts {
 		return
@@ -126,7 +200,7 @@ func (w *walker) walk(h header, body io.Reader, depth int) {
 				return
 			}
 			w.walk(p.Header, p, depth+1)
-			if w.parts > maxMIMEParts {
+			if w.stop() {
 				return
 			}
 		}
@@ -135,12 +209,31 @@ func (w *walker) walk(h header, body io.Reader, depth int) {
 	decoded := decodeTransfer(h.Get("Content-Transfer-Encoding"), body)
 	isText := mediaType == "text/plain" || mediaType == "text/html"
 	if disposition == "attachment" || filename != "" || !isText {
-		n, _ := io.Copy(io.Discard, decoded)
 		if mediaType == "message/rfc822" && filename == "" {
 			filename = "forwarded message.eml"
 		}
-		w.attachments = append(w.attachments, Attachment{Filename: filename, ContentType: mediaType, SizeBytes: int(n)})
+		a := Attachment{
+			Index:       len(w.attachments),
+			Filename:    filename,
+			ContentType: mediaType,
+			ContentID:   strings.Trim(strings.TrimSpace(h.Get("Content-ID")), "<>"),
+		}
+		if w.want >= 0 {
+			if a.Index == w.want {
+				w.found = true
+				w.openErr = w.open(a, decoded)
+				return
+			}
+			w.attachments = append(w.attachments, a) // counted, not read
+			return
+		}
+		n, _ := io.Copy(io.Discard, decoded)
+		a.SizeBytes = int(n)
+		w.attachments = append(w.attachments, a)
 		return
+	}
+	if w.want >= 0 {
+		return // looking for an attachment: text isn't kept
 	}
 
 	raw, _ := io.ReadAll(io.LimitReader(decoded, maxPartBuffer))
