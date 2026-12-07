@@ -56,6 +56,7 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 - **[Deploy Runbook](./docs/DEPLOY.md)** - Install, upgrade, rollback (start here)
 - **[Setup Guide](./docs/SETUP.md)** - Background on each component
 - **[Agent Access](./docs/AGENT_ACCESS.md)** - Connect Claude Code or any MCP client to a mailbox with scoped tokens
+- **[Mobile Apps](./mobile/README.md)** - Native Android and iOS apps: build, run and what they do
 - **[CLAUDE.md](./CLAUDE.md)** - Project guidelines for AI assistants
 - **[AGENTS.md](./AGENTS.md)** - Agent roles and responsibilities
 
@@ -73,6 +74,7 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 - ⭐ Favorites and tags, to find a message again; each reader's own
 - 👤 Contacts: save the people you write to and pick them by name in To, Cc and Bcc
 - 🏢 Company mail: everyone gets their own addresses; admins read every mailbox
+- 📱 Native Android (Kotlin, Jetpack Compose) and iOS (SwiftUI) apps that sign in to your server: read, search, reply, forward, star, tag, file and send with attachments
 - 🤖 Agent access: a built-in MCP endpoint and scoped, expiring, revocable tokens let AI agents read, draft or send mail for a user
 - 📨 Mail between colleagues on hosted domains is delivered straight to their inbox, with no relay and no paid service. Sending to outside addresses uses your own SMTP credentials, set per domain
 
@@ -81,6 +83,7 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 - **Backend**: Go (version in `backend/go.mod`) with SQLite (pure Go, no CGO)
 - **Edge**: Cloudflare Workers (JavaScript)
 - **Frontend**: Next.js 16 with TypeScript & Tailwind CSS
+- **Mobile**: Kotlin with Jetpack Compose (Android), Swift with SwiftUI (iOS)
 - **Storage**: Local `.eml` files (source of truth)
 
 ## 📦 Structure
@@ -95,6 +98,7 @@ mail-service/
 │   ├── go.mod
 │   └── go.sum
 ├── frontend/           # Next.js Dashboard
+├── mobile/             # Native apps: android/ (Kotlin) and ios/ (Swift)
 ├── worker/             # Cloudflare Email Worker
 ├── scripts/            # build.sh (one binary) and deployment scripts
 └── docs/               # Documentation
