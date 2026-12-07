@@ -2,8 +2,8 @@
 
 import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { Eye, EyeOff, Loader2 } from 'lucide-react'
-import { ApiError, MailServiceAPI } from '@/lib/api'
+import { Eye, EyeOff, Loader2, Smartphone } from 'lucide-react'
+import { ApiError, MailServiceAPI, type AppDownload } from '@/lib/api'
 import { APP_NAME } from '@/lib/brand'
 import { BrandMark } from '@/components/layout/Sidebar'
 import { errorMessage } from '@/lib/format'
@@ -197,9 +197,27 @@ function LoginForm() {
     )
 }
 
+// The Android app, when this server offers it: someone setting up a new
+// phone lands here before they have a session
+function useAndroidApp() {
+    const [app, setApp] = useState<AppDownload | null>(null)
+    useEffect(() => {
+        let live = true
+        MailServiceAPI.apps()
+            .then((apps) => live && setApp(apps.android))
+            .catch(() => {})
+        return () => {
+            live = false
+        }
+    }, [])
+    return app
+}
+
 // A calm, centred card on the sidebar canvas, the way the dashboard puts
 // content on a raised panel
 export default function LoginPage() {
+    const android = useAndroidApp()
+
     return (
         <main className="flex min-h-dvh flex-col items-center justify-center bg-sidebar px-4 py-10 sm:px-6">
             <div className="w-full max-w-[380px]">
@@ -222,6 +240,19 @@ export default function LoginPage() {
                 <p className="mt-6 text-center text-[13px] text-muted-foreground">
                     Need an account? Ask your administrator.
                 </p>
+
+                {android && (
+                    <p className="mt-3 text-center text-[13px]">
+                        <a
+                            href={android.url}
+                            download
+                            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 font-medium text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                        >
+                            <Smartphone className="h-4 w-4" aria-hidden />
+                            Get the Android app
+                        </a>
+                    </p>
+                )}
             </div>
         </main>
     )

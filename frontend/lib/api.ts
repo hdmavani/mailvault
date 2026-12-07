@@ -282,6 +282,18 @@ export class ApiError extends Error {
   }
 }
 
+// A mobile app this server offers (GET /api/apps)
+export interface AppDownload {
+  version?: string;
+  size_bytes: number;
+  sha256: string;
+  url: string; // same origin
+}
+
+export interface AppDownloads {
+  android: AppDownload | null; // null when this build of maild has no APK
+}
+
 type RequestOptions = Omit<RequestInit, "body"> & { body?: BodyInit; json?: unknown };
 
 // The session is an HttpOnly cookie maild sets at sign-in: no script here can
@@ -342,6 +354,9 @@ export const MailServiceAPI = {
 
   // Ends the session: maild clears the cookie
   logout: () => done("/api/logout", { method: "POST" }),
+
+  // The mobile apps this server offers. Public, so the sign-in page can ask.
+  apps: () => json<AppDownloads>("/api/apps"),
 
   // Current account
   me: () => json<Me>("/api/me"),

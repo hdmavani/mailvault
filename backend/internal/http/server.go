@@ -20,6 +20,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/inbound"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
+	"github.com/hdmavani/mailvault/internal/mobileapp"
 	"github.com/hdmavani/mailvault/internal/parser"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
@@ -48,7 +49,8 @@ type Server struct {
 	mailStore    *mailstore.Store
 	cfIPChecker  *security.CloudflareIPChecker
 	hmacVerifier *security.HMACVerifier
-	web          http.Handler // the dashboard; every path no route claims
+	web          http.Handler       // the dashboard; every path no route claims
+	android      *mobileapp.Android // the Android app offered for download, if built in
 	httpServer   *http.Server
 
 	// Messages each agent token may send per window (see limitAgentSends)
@@ -133,6 +135,12 @@ func (s *Server) Routes() http.Handler {
 	authHandler := auth.NewHandler(s.authService, s.logger)
 	router.Post("/api/login", authHandler.HandleLogin)
 	router.Post("/api/logout", authHandler.HandleLogout)
+
+	// The mobile apps this server offers, and the Android download (no auth:
+	// the sign-in page links them)
+	router.Get("/api/apps", s.handleListApps)
+	router.Get(AndroidDownloadPath, s.handleDownloadAndroid)
+	router.Head(AndroidDownloadPath, s.handleDownloadAndroid)
 
 	// Inbound email API (Cloudflare IP validation required)
 	router.Group(func(r chi.Router) {

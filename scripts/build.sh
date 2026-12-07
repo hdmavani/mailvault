@@ -8,6 +8,11 @@
 #
 # Needs Go and Node.js 20.9+ (npm). SKIP_WEB=1 reuses the dashboard already
 # in backend/internal/webui/dist instead of building it again.
+#
+# ANDROID_APK=path/to/signed.apk embeds the Android app too, so the dashboard
+# offers it for download (ANDROID_VERSION names it; default: VERSION). Without
+# it, an app already in backend/internal/mobileapp/dist stays; NO_ANDROID=1
+# removes it.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -36,6 +41,20 @@ fi
 if [ ! -f "$dist/index.html" ]; then
   echo "error: no dashboard in $dist (run without SKIP_WEB=1)" >&2
   exit 1
+fi
+
+apk_dir="$root/backend/internal/mobileapp/dist"
+if [ -n "${ANDROID_APK:-}" ] || [ "${NO_ANDROID:-}" = "1" ]; then
+  find "$apk_dir" -mindepth 1 ! -name README.md -exec rm -rf {} +
+fi
+if [ -n "${ANDROID_APK:-}" ]; then
+  if [ "$(head -c 4 "$ANDROID_APK" | od -An -c | tr -d ' ')" != 'PK003004' ]; then
+    echo "error: ANDROID_APK=$ANDROID_APK is not an APK" >&2
+    exit 1
+  fi
+  echo "==> Embedding the Android app"
+  cp "$ANDROID_APK" "$apk_dir/MailService.apk"
+  printf '{"version":"%s"}\n' "${ANDROID_VERSION:-$version}" > "$apk_dir/android.json"
 fi
 
 echo "==> Building maild $version"

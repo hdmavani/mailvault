@@ -41,9 +41,70 @@ jobs:
           path: frontend/out/
           if-no-files-found: error
 
+  # The Android app, signed with the key in the repository's secrets, so the
+  # dashboard can offer it for download and updates install over it. Without
+  # the secrets the release has no APK and maild says the app isn't included.
+  android:
+    name: Android app
+    needs: checks
+    runs-on: ubuntu-latest
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build signed APK
+        id: build
+        working-directory: mobile/android
+        env:
+          TAG: ${{ github.ref_name }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: this release has no Android app (see mobile/README.md)"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # v1.4.2 → 1.4.2 and 10402. Android installs an update only if its
+          # code is not lower; a pre-release (v1.5.0-rc.1) shares its release's.
+          name="${TAG#v}"
+          IFS=. read -r major minor patch <<< "${name%%-*}"
+          code=$(( major * 10000 + minor * 100 + patch ))
+
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
+          ./gradlew --no-daemon :app:assembleRelease -PappVersionName="$name" -PappVersionCode="$code"
+          rm -f "$ANDROID_KEYSTORE"
+
+          apk=app/build/outputs/apk/release/app-release.apk
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --print-certs "$apk"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$apk" "$GITHUB_WORKSPACE/dist/MailService-${TAG}.apk"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.built == 'true'
+        with:
+          name: android
+          path: dist/*.apk
+          if-no-files-found: error
+
   backend:
     name: Backend ${{ matrix.goarch }}
-    needs: dashboard
+    needs: [dashboard, android]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -61,6 +122,12 @@ jobs:
           name: dashboard
           path: backend/internal/webui/dist
 
+      - uses: actions/download-artifact@v4
+        if: needs.android.outputs.built == 'true'
+        with:
+          name: android
+          path: android
+
       - name: Build and package
         env:
           GOOS: linux
@@ -72,7 +139,11 @@ jobs:
           out="dist/${name}"
           mkdir -p "$out/configs" "$out/worker" "$out/docs"
 
-          # maild with the dashboard embedded (downloaded above), static
+          # The Android app, offered for download by the dashboard, if built
+          apk="android/MailService-${TAG}.apk"
+          if [ -f "$apk" ]; then export ANDROID_APK="$apk"; fi
+
+          # maild with the dashboard (and app) embedded, static
           SKIP_WEB=1 VERSION="$TAG" OUT="$out/bin" scripts/build.sh
 
           cp backend/configs/maild.example.yaml backend/configs/nginx.conf.example "$out/configs/"
@@ -103,6 +174,13 @@ jobs:
           pattern: backend-*
           merge-multiple: true
 
+      # The APK too, for anyone who installs it without a server's dashboard
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: android
+          merge-multiple: true
+
       # Published with every release, so .../releases/latest/download/install.sh
       # is always the installer that matches the latest version
       - name: Installer
@@ -110,7 +188,9 @@ jobs:
 
       - name: Checksums
         working-directory: dist
-        run: sha256sum *.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS
+        run: |
+          shopt -s nullglob
+          sha256sum *.tar.gz *.apk install.sh > SHA256SUMS && cat SHA256SUMS
 
       - name: Create GitHub Release
         env:
@@ -118,7 +198,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          shopt -s nullglob # no .apk when the signing secrets aren't set
           prerelease=""
           case "$TAG" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$TAG" dist/*.tar.gz dist/install.sh dist/SHA256SUMS \
+          gh release create "$TAG" dist/*.tar.gz dist/*.apk dist/install.sh dist/SHA256SUMS \
             --title "$TAG" --generate-notes --verify-tag $prerelease

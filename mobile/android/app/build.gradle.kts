@@ -14,12 +14,31 @@ android {
         applicationId = "com.mailservice.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // Release builds pass the tag: -PappVersionName=1.4.0 -PappVersionCode=10400
+        versionCode = (findProperty("appVersionCode") as String?)?.toInt() ?: 1
+        versionName = findProperty("appVersionName") as String? ?: "1.0.0"
+    }
+
+    // The release key comes from the environment, never from the repository
+    // (see mobile/README.md). Android installs an update only when it is
+    // signed with the same key, so keep that keystore safe. Without it,
+    // assembleRelease makes an unsigned APK.
+    fun env(name: String) = System.getenv(name)?.takeIf { it.isNotEmpty() }
+    val keystore = env("ANDROID_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = env("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = env("ANDROID_KEY_ALIAS") ?: "mailservice"
+                keyPassword = env("ANDROID_KEY_PASSWORD") ?: env("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

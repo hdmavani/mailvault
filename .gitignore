@@ -41,6 +41,9 @@ frontend/out/
 # Dashboard embedded in maild by scripts/build.sh (only its README is tracked)
 /backend/internal/webui/dist/*
 !/backend/internal/webui/dist/README.md
+# Android app embedded in maild by scripts/build.sh (ANDROID_APK=...)
+/backend/internal/mobileapp/dist/*
+!/backend/internal/mobileapp/dist/README.md
 
 # Mail Store (Local dev)
 /mailstore/

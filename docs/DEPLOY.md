@@ -453,3 +453,10 @@ It runs the CI checks, builds the dashboard once as static files, embeds it in s
 binaries for linux/amd64 and linux/arm64 (with `create-admin`), and attaches the archives and
 `SHA256SUMS` to a GitHub Release with generated notes, together with `scripts/install.sh` as
 `install.sh`, so `releases/latest/download/install.sh` is always the newest installer.
+
+When the repository has the Android signing secrets (`ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`; see `mobile/README.md`), the release also
+builds the signed Android app, embeds it in `maild` and attaches it as
+`MailService-<version>.apk`. Users then download it from the dashboard (Settings → Mobile app,
+or *Get the Android app* on the sign-in page). Without the secrets the release has no APK and
+the dashboard says so.

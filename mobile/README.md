@@ -11,6 +11,11 @@ Both talk to the same `maild` the dashboard uses, over its REST API. Nothing ext
 deployed: a person enters their server's address (the dashboard's URL) and signs in with
 their dashboard username and password.
 
+The Android app is handed out by `maild` itself: release builds embed the signed APK, and the
+dashboard offers it under Settings → Mobile app and on the sign-in page (*Get the Android
+app*). See [Download from the server](#download-from-the-server). iOS installs apps only from
+the App Store or TestFlight, so the iOS app has no download.
+
 ## What the apps do
 
 - **Sign in** with the server address, username and password. HTTPS only (plain HTTP is
@@ -100,7 +105,7 @@ the same parser as the MCP `read_email` tool, so neither app carries a MIME pars
 
 ### Android
 
-Needs JDK 17 or newer and the Android SDK (platform 35). From `mobile/android`:
+Needs JDK 17 or newer and the Android SDK (platform 36). From `mobile/android`:
 
 ```bash
 ./gradlew assembleDebug
@@ -108,9 +113,45 @@ Needs JDK 17 or newer and the Android SDK (platform 35). From `mobile/android`:
 
 The APK is `app/build/outputs/apk/debug/app-debug.apk`. Install it on a phone or emulator
 with `adb install`, or open the folder in Android Studio. Against a local `maild` in the
-emulator, use `http://10.0.2.2:9876` as the server address. Release builds need your own
-signing key: see [Sign your app](https://developer.android.com/studio/publish/app-signing).
-Change `applicationId` in `app/build.gradle.kts` to your own before publishing.
+emulator, use `http://10.0.2.2:9876` as the server address. Change `applicationId` in
+`app/build.gradle.kts` to your own before publishing.
+
+A signed release build reads its key from the environment, never from the repository:
+
+```bash
+ANDROID_KEYSTORE=/path/to/release.jks ANDROID_KEYSTORE_PASSWORD=... ANDROID_KEY_ALIAS=mailservice \
+  ./gradlew assembleRelease -PappVersionName=1.4.0 -PappVersionCode=10400
+```
+
+(`ANDROID_KEY_PASSWORD` defaults to the keystore password.) Without `ANDROID_KEYSTORE`,
+`assembleRelease` makes an unsigned APK, which Android won't install.
+
+#### Download from the server
+
+`maild` serves the APK built into it at `GET /download/MailService.apk`. `GET /api/apps` reports
+its version, size and SHA-256 (or `"android": null`). Both are public, so the sign-in page can
+link the app. Embed an APK when building maild:
+
+```bash
+ANDROID_APK=mobile/android/app/build/outputs/apk/release/app-release.apk scripts/build.sh
+```
+
+Releases do this on their own once the repository has the signing key. Create the key once,
+keep it backed up, and never commit it: Android installs an update only when it is signed
+with the same key, so a lost key means every user has to uninstall and reinstall.
+
+```bash
+keytool -genkeypair -keystore mailservice-release.jks -alias mailservice \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=MailService"
+base64 -w0 mailservice-release.jks     # value of ANDROID_KEYSTORE_BASE64
+```
+
+Then add these repository secrets on GitHub (Settings → Secrets and variables → Actions):
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`mailservice`),
+and `ANDROID_KEY_PASSWORD` if the key has its own password. The next `v*.*.*` tag builds the
+APK with that version (`v1.4.2` → versionName `1.4.2`, versionCode `10402`), embeds it in
+`maild` and attaches it to the GitHub Release. Users update by downloading it again after the
+server is upgraded.
 
 Unit tests run with `./gradlew :app:testDebugUnitTest`. Set `MAILD_TEST_URL`,
 `MAILD_TEST_USER` and `MAILD_TEST_PASSWORD` (an admin with mail in its inbox) and the same

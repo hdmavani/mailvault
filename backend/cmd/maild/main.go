@@ -20,6 +20,7 @@ import (
 	httpserver "github.com/hdmavani/mailvault/internal/http"
 	"github.com/hdmavani/mailvault/internal/mailbox"
 	"github.com/hdmavani/mailvault/internal/mailstore"
+	"github.com/hdmavani/mailvault/internal/mobileapp"
 	"github.com/hdmavani/mailvault/internal/parser"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
@@ -166,6 +167,17 @@ func main() {
 
 	// Create HTTP server
 	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tagRepo, contactRepo, blocklist, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
+
+	// The Android app, offered for download when this build includes it
+	android, err := mobileapp.Embedded()
+	if err != nil {
+		log.Error("failed to load the embedded Android app", "error", err)
+		os.Exit(1)
+	}
+	if android != nil {
+		server.SetAndroidApp(android)
+		log.Info("offering the Android app for download", "version", android.Version, "path", httpserver.AndroidDownloadPath)
+	}
 
 	// Start HTTP server in goroutine
 	serverErr := make(chan error, 1)
