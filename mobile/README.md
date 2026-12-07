@@ -143,12 +143,21 @@ with the same key, so a lost key means every user has to uninstall and reinstall
 ```bash
 keytool -genkeypair -keystore mailservice-release.jks -alias mailservice \
   -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=MailService"
-base64 -w0 mailservice-release.jks     # value of ANDROID_KEYSTORE_BASE64
 ```
 
-Then add these repository secrets on GitHub (Settings → Secrets and variables → Actions):
-`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` (`mailservice`),
-and `ANDROID_KEY_PASSWORD` if the key has its own password. The next `v*.*.*` tag builds the
+Then add the repository secrets. With the GitHub CLI (works on macOS and Linux; nothing is
+printed, and the password is typed at a prompt):
+
+```bash
+base64 < mailservice-release.jks | tr -d '\n' | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEYSTORE_PASSWORD
+gh secret set ANDROID_KEY_ALIAS -b mailservice
+```
+
+Or on GitHub under Settings → Secrets and variables → Actions: `ANDROID_KEYSTORE_BASE64` (the
+output of `base64 < mailservice-release.jks | tr -d '\n'`), `ANDROID_KEYSTORE_PASSWORD` and
+`ANDROID_KEY_ALIAS` (`mailservice`). Add `ANDROID_KEY_PASSWORD` only if the key has a password
+of its own; `keytool` gives it the keystore's by default. The next `v*.*.*` tag builds the
 APK with that version (`v1.4.2` → versionName `1.4.2`, versionCode `10402`), embeds it in
 `maild` and attaches it to the GitHub Release. Users update by downloading it again after the
 server is upgraded.
