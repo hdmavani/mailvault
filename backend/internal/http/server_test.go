@@ -26,6 +26,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/cftoken"
 	"github.com/hdmavani/mailvault/internal/config"
+	"github.com/hdmavani/mailvault/internal/contact"
 	"github.com/hdmavani/mailvault/internal/db"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
@@ -85,7 +86,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	tokens := apitoken.NewRepository(database)
 	srv := New(cfg, logger.New("ERROR"),
 		email.NewRepository(database.DB), users, domains,
-		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database), tag.NewRepository(database), filter.NewBlocklist(database),
+		settings.NewRepository(database), mailbox.NewRepository(database), templates.NewRepository(database), tag.NewRepository(database), contact.NewRepository(database), filter.NewBlocklist(database),
 		tokens, cftoken.NewStore(database, testSealer(t)), auth.NewService(users, tokens, cfg),
 		mailstore.New(cfg.Storage.Root), ipChecker, security.NewHMACVerifier(300), web)
 

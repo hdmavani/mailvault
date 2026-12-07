@@ -125,6 +125,30 @@ export const TAG_NAME_MAX = 40;
 
 export type TagInput = { name: string; color: TagColor };
 
+// A person the account saved to write to again. Private to the account.
+export interface Contact {
+  id: string;
+  name: string; // may be empty: the address alone
+  email: string;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ContactInput = Pick<Contact, "name" | "email" | "note">;
+export const CONTACT_NAME_MAX = 100;
+export const CONTACT_NOTE_MAX = 500;
+
+// A contact as it is written in To, Cc or Bcc: the bare address, or
+// `Name <address>`. A name with characters that mean something in an address
+// list (a comma, say) is quoted so it stays one recipient.
+export function formatRecipient(contact: Pick<Contact, "name" | "email">): string {
+  const name = contact.name.trim();
+  if (!name) return contact.email;
+  const plain = !/[()<>[\]:;@\\,."]/.test(name);
+  return `${plain ? name : `"${name.replace(/[\\"]/g, "\\$&")}"`} <${contact.email}>`;
+}
+
 // A saved subject and body to start a message from, private to its account
 export interface Template {
   id: string;
@@ -411,6 +435,12 @@ export const MailServiceAPI = {
   deleteTag: (id: string) => done(`/api/tags/${id}`, { method: "DELETE" }),
 
   // Message templates
+  // Contacts: the account's address book
+  listContacts: () => json<Contact[]>("/api/contacts"),
+  createContact: (input: ContactInput) => json<Contact>("/api/contacts", { method: "POST", json: input }),
+  updateContact: (id: string, input: ContactInput) => json<Contact>(`/api/contacts/${id}`, { method: "PUT", json: input }),
+  deleteContact: (id: string) => done(`/api/contacts/${id}`, { method: "DELETE" }),
+
   listTemplates: () => json<Template[]>("/api/templates"),
   createTemplate: (input: TemplateInput) => json<Template>("/api/templates", { method: "POST", json: input }),
   updateTemplate: (id: string, input: TemplateInput) => json<Template>(`/api/templates/${id}`, { method: "PUT", json: input }),

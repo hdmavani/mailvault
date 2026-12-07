@@ -70,6 +70,8 @@ Maintainers publish a release by pushing a version tag: `git tag v1.2.3 && git p
 - 📥 Download raw `.eml` files
 - 🧭 Step-by-step Cloudflare setup guide for each domain, with its worker script and secrets
 - 📝 Message templates, inserted from the compose window
+- ⭐ Favorites and tags, to find a message again; each reader's own
+- 👤 Contacts: save the people you write to and pick them by name in To, Cc and Bcc
 - 🏢 Company mail: everyone gets their own addresses; admins read every mailbox
 - 🤖 Agent access: a built-in MCP endpoint and scoped, expiring, revocable tokens let AI agents read, draft or send mail for a user
 - 📨 Mail between colleagues on hosted domains is delivered straight to their inbox, with no relay and no paid service. Sending to outside addresses uses your own SMTP credentials, set per domain

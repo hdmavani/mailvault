@@ -135,6 +135,18 @@ func (s *Server) mcpTools() []mcpTool {
 			run: s.toolRead,
 		},
 		{
+			name:  "list_contacts",
+			title: "List contacts",
+			description: "The people the user saved in their address book: name, email address and a note about who they are. " +
+				"Look here for the address when the user names a person to write to.",
+			scope:    apitoken.ScopeRead,
+			readOnly: true,
+			schema: object(nil, map[string]any{
+				"query": prop("string", "Text to match in the name, address or note; leave out for every contact"),
+			}),
+			run: s.toolListContacts,
+		},
+		{
 			name:        "update_email",
 			title:       "Update email",
 			description: "Mark a message read or unread, make it a favorite or not, archive it, move it to trash, restore it from archive or trash, or file it under spam, promotions or the inbox. Nothing is deleted for good.",
@@ -311,6 +323,26 @@ func (s *Server) toolListTags(ctx context.Context, u *user.User, _ json.RawMessa
 		out = append(out, map[string]string{"name": t.Name, "color": t.Color})
 	}
 	return map[string]any{"tags": out}, nil
+}
+
+func (s *Server) toolListContacts(ctx context.Context, u *user.User, args json.RawMessage) (any, error) {
+	var a struct {
+		Query string `json:"query"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	contacts, err := s.contactRepo.List(ctx, u.ID)
+	if err != nil {
+		return nil, s.internalError(ctx, "list your contacts", err)
+	}
+	out := []map[string]string{}
+	for _, c := range contacts {
+		if c.Matches(a.Query) {
+			out = append(out, map[string]string{"name": c.Name, "email": c.Email, "note": c.Note})
+		}
+	}
+	return map[string]any{"contacts": out, "total": len(contacts)}, nil
 }
 
 func (s *Server) toolSearch(ctx context.Context, u *user.User, args json.RawMessage) (any, error) {

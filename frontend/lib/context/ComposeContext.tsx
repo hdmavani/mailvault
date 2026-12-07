@@ -6,6 +6,8 @@ import { ComposeModal, type DraftContext, type ReplyContext } from "@/components
 interface ComposeContextType {
     isOpen: boolean;
     openCompose: (replyContext?: ReplyContext) => void;
+    // A new message already addressed, e.g. to a saved contact
+    composeTo: (recipient: string) => void;
     openDraft: (draftContext: DraftContext) => void;
     closeCompose: () => void;
 }
@@ -16,15 +18,25 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
     const [isOpen, setIsOpen] = useState(false);
     const [replyContext, setReplyContext] = useState<ReplyContext | undefined>(undefined);
     const [draftContext, setDraftContext] = useState<DraftContext | undefined>(undefined);
+    const [startTo, setStartTo] = useState<string | undefined>(undefined);
 
     const openCompose = (ctx?: ReplyContext) => {
         setDraftContext(undefined);
+        setStartTo(undefined);
         setReplyContext(ctx);
+        setIsOpen(true);
+    };
+
+    const composeTo = (recipient: string) => {
+        setDraftContext(undefined);
+        setReplyContext(undefined);
+        setStartTo(recipient);
         setIsOpen(true);
     };
 
     const openDraft = (ctx: DraftContext) => {
         setReplyContext(undefined);
+        setStartTo(undefined);
         setDraftContext(ctx);
         setIsOpen(true);
     };
@@ -35,12 +47,13 @@ export function ComposeProvider({ children }: { children: ReactNode }) {
         setIsOpen(false);
         setReplyContext(undefined);
         setDraftContext(undefined);
+        setStartTo(undefined);
     };
 
     return (
-        <ComposeContext.Provider value={{ isOpen, openCompose, openDraft, closeCompose }}>
+        <ComposeContext.Provider value={{ isOpen, openCompose, composeTo, openDraft, closeCompose }}>
             {children}
-            <ComposeModal isOpen={isOpen} onClose={closeCompose} replyContext={replyContext} draftContext={draftContext} />
+            <ComposeModal isOpen={isOpen} onClose={closeCompose} replyContext={replyContext} draftContext={draftContext} startTo={startTo} />
         </ComposeContext.Provider>
     );
 }

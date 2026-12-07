@@ -21,6 +21,8 @@ import {
     Tag as TagIcon,
     Trash2,
     Undo2,
+    UserCheck,
+    UserPlus,
 } from "lucide-react"
 
 import { MailServiceAPI, type Email, type Folder } from "@/lib/api"
@@ -31,9 +33,11 @@ import { Skeleton } from "@/components/ui/Skeleton"
 import { EmptyState } from "@/components/ui/EmptyState"
 import { useCompose } from "@/lib/context/ComposeContext"
 import { useTags } from "@/lib/context/TagsContext"
+import { useContacts } from "@/lib/context/ContactsContext"
 import { useToast } from "@/components/ui/Toast"
 import { TagChip } from "@/components/tags/TagChip"
 import { TagMenu } from "@/components/tags/TagMenu"
+import { ContactDialog } from "@/components/contacts/ContactDialog"
 import { FavoriteButton } from "./FavoriteButton"
 import { MessageBody, type MessageBodyHandle } from "./MessageBody"
 import { printEmail } from "@/lib/print"
@@ -147,17 +151,20 @@ export function ReadingPane({
     const [showDetails, setShowDetails] = useState(false)
     const [showOriginal, setShowOriginal] = useState(false)
     const [blocking, setBlocking] = useState(false)
+    const [editingContact, setEditingContact] = useState(false)
     const bodyRef = useRef<MessageBodyHandle>(null)
     // Set once a message is shown; Ctrl/Cmd+P calls it
     const printRef = useRef<(() => void) | null>(null)
     const { openCompose, openDraft } = useCompose()
     const { byId: tagById } = useTags()
+    const { byEmail: contactByEmail, loaded: contactsLoaded } = useContacts()
     const toast = useToast()
 
     useEffect(() => {
         setTranslatedSubject(null)
         setShowDetails(false)
         setShowOriginal(false)
+        setEditingContact(false)
         setBlocking(false)
         if (!emailId) {
             setMessage(null)
@@ -248,6 +255,11 @@ export function ReadingPane({
     // Only the sender's own copy carries Bcc; received mail never does
     const blindCopied = names(parsed.bcc)
     const subject = parsed.subject || decodeMimeWords(email.subject) || "(no subject)"
+
+    // The sender as a saved contact, if they are one. Mail you sent or are
+    // drafting is from you, so there is nobody to save.
+    const senderContact = contactByEmail(from.address)
+    const canSaveSender = contactsLoaded && !isSent && folder !== "drafts" && from.address.includes("@")
 
     // A draft is replaced each time it is saved, so marks on one wouldn't last
     const canMark = folder !== "drafts"
@@ -480,6 +492,16 @@ export function ReadingPane({
                 subject={subject}
                 onDownload={download}
             />
+            {editingContact && (
+                <ContactDialog
+                    contact={senderContact}
+                    initial={{ name: from.name, email: from.address }}
+                    onClose={() => setEditingContact(false)}
+                    onSaved={(saved) =>
+                        toast({ title: senderContact ? "Contact saved" : "Saved to contacts", description: saved.name || saved.email })
+                    }
+                />
+            )}
             {blocking && (
                 <BlockSenderDialog
                     address={from.address}
@@ -534,10 +556,26 @@ export function ReadingPane({
                         />
                         <div className="min-w-0 flex-1 text-[13px] leading-5">
                             <div className="flex items-baseline justify-between gap-4">
-                                <p className="truncate">
-                                    <span className="font-semibold">{from.name || from.address}</span>
-                                    {from.name && <span className="ml-1.5 text-muted-foreground">&lt;{from.address}&gt;</span>}
-                                </p>
+                                <div className="flex min-w-0 items-center gap-1">
+                                    <p className="truncate">
+                                        <span className="font-semibold">{from.name || from.address}</span>
+                                        {from.name && <span className="ml-1.5 text-muted-foreground">&lt;{from.address}&gt;</span>}
+                                    </p>
+                                    {canSaveSender && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditingContact(true)}
+                                            aria-label={senderContact ? "Edit contact" : "Save to contacts"}
+                                            title={senderContact ? "In your contacts" : "Save to contacts"}
+                                            className={cn(
+                                                "flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-accent",
+                                                senderContact ? "text-brand" : "text-muted-foreground hover:text-foreground"
+                                            )}
+                                        >
+                                            {senderContact ? <UserCheck className="h-3.5 w-3.5" /> : <UserPlus className="h-3.5 w-3.5" />}
+                                        </button>
+                                    )}
+                                </div>
                                 <time dateTime={email.received_at} className="shrink-0 text-xs text-muted-foreground" title={formatDateTime(email.received_at)}>
                                     {formatDateTime(email.received_at)}
                                 </time>

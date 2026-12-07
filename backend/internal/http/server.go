@@ -12,6 +12,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/auth"
 	"github.com/hdmavani/mailvault/internal/cftoken"
 	"github.com/hdmavani/mailvault/internal/config"
+	"github.com/hdmavani/mailvault/internal/contact"
 	"github.com/hdmavani/mailvault/internal/domain"
 	"github.com/hdmavani/mailvault/internal/email"
 	"github.com/hdmavani/mailvault/internal/filter"
@@ -39,7 +40,8 @@ type Server struct {
 	mailboxRepo  *mailbox.Repository
 	templateRepo *templates.Repository
 	tagRepo      *tag.Repository // each account's tags and the mail they are on
-	filter       *filter.Filter  // files arriving mail under Spam or Promotions
+	contactRepo  *contact.Repository
+	filter       *filter.Filter // files arriving mail under Spam or Promotions
 	tokenRepo    *apitoken.Repository
 	cfTokens     *cftoken.Store // saved Cloudflare tokens, encrypted
 	authService  *auth.Service
@@ -67,6 +69,7 @@ func New(
 	mailboxRepo *mailbox.Repository,
 	templateRepo *templates.Repository,
 	tagRepo *tag.Repository,
+	contactRepo *contact.Repository,
 	blocklist *filter.Blocklist,
 	tokenRepo *apitoken.Repository,
 	cfTokens *cftoken.Store,
@@ -86,6 +89,7 @@ func New(
 		mailboxRepo:  mailboxRepo,
 		templateRepo: templateRepo,
 		tagRepo:      tagRepo,
+		contactRepo:  contactRepo,
 		filter:       &filter.Filter{Blocks: blocklist},
 		tokenRepo:    tokenRepo,
 		cfTokens:     cfTokens,
@@ -171,6 +175,8 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/api/domains", s.handleListDomains)
 			// The account's own tags
 			r.Get("/api/tags", s.handleListTags)
+			// The account's address book, to find who to write to
+			r.Get("/api/contacts", s.handleListContacts)
 		})
 
 		// Changing flags and folders
@@ -225,6 +231,11 @@ func (s *Server) Routes() http.Handler {
 			// Renaming, recoloring and deleting tags
 			r.Put("/api/tags/{id}", s.handleUpdateTag)
 			r.Delete("/api/tags/{id}", s.handleDeleteTag)
+
+			// Saving, changing and deleting contacts
+			r.Post("/api/contacts", s.handleCreateContact)
+			r.Put("/api/contacts/{id}", s.handleUpdateContact)
+			r.Delete("/api/contacts/{id}", s.handleDeleteContact)
 
 			// Message templates
 			r.Get("/api/templates", s.handleListTemplates)

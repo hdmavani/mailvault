@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/Button";
 import { useToast } from "@/components/ui/Toast";
 import { FormatButtons } from "@/components/email/FormatButtons";
 import { TemplatesMenu } from "@/components/templates/TemplatesMenu";
+import { RecipientInput } from "@/components/contacts/RecipientInput";
 
 export interface ReplyContext {
     messageId: string;
@@ -43,6 +44,8 @@ interface ComposeModalProps {
     onClose: () => void;
     replyContext?: ReplyContext;
     draftContext?: DraftContext;
+    // A new message to this recipient (a contact picked in Settings)
+    startTo?: string;
 }
 
 const escapeHtml = (s: string) =>
@@ -76,7 +79,7 @@ const fromBox =
     "relative flex min-w-0 max-w-full items-center rounded-md border bg-foreground/[0.03] text-sm transition-colors focus-within:border-brand/60 hover:bg-foreground/[0.05]";
 const chipButton = "rounded px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground";
 
-export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: ComposeModalProps) {
+export function ComposeModal({ isOpen, onClose, replyContext, draftContext, startTo }: ComposeModalProps) {
     const { me, isAdmin } = useAuth();
     const { currentDomain, domains, refreshDomains } = useDomain();
     const toast = useToast();
@@ -175,7 +178,7 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
             const preferred = currentDomain ?? sendingDomains[0];
             setFromMailbox("");
             setFromDomainId(preferred?.id ?? "");
-            setTo("");
+            setTo(startTo ?? "");
             setCc("");
             setBcc("");
             setShowCc(false);
@@ -188,7 +191,7 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
         // Domains are read but not tracked, so a refresh can't wipe a draft.
         if (editorRef.current) editorRef.current.innerHTML = html;
         caretRef.current = null;
-    }, [isOpen, replyContext, draftContext]);
+    }, [isOpen, replyContext, draftContext, startTo]);
 
     // Remember where the caret was in the body. Opening a toolbar menu moves
     // focus away, and an inserted template should land where it was.
@@ -458,17 +461,13 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                     )}
                     <div className="flex items-center gap-3 py-2">
                         <label htmlFor="compose-to" className="w-14 shrink-0 text-[13px] text-muted-foreground">To</label>
-                        {/* Plain text, not type="email": several addresses and "Name <address>" are valid here */}
-                        <input
+                        <RecipientInput
                             id="compose-to"
-                            inputMode="email"
-                            autoCapitalize="none"
-                            autoCorrect="off"
-                            spellCheck={false}
                             className={fieldClass}
                             value={to}
-                            onChange={(e) => setTo(e.target.value)}
-                            autoFocus={!replyContext}
+                            onChange={setTo}
+                            // Already addressed (a reply, or a contact picked to write to): start further down
+                            autoFocus={!replyContext && !startTo}
                             required
                         />
                         <div className="flex shrink-0 items-center gap-0.5">
@@ -487,33 +486,13 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                     {showCc && (
                             <div className="flex items-center gap-3 py-2">
                                 <label htmlFor="compose-cc" className="w-14 shrink-0 text-[13px] text-muted-foreground">Cc</label>
-                                <input
-                                    id="compose-cc"
-                                    inputMode="email"
-                                    autoCapitalize="none"
-                                    autoCorrect="off"
-                                    spellCheck={false}
-                                    className={fieldClass}
-                                    value={cc}
-                                    onChange={(e) => setCc(e.target.value)}
-                                    autoFocus
-                                />
+                                <RecipientInput id="compose-cc" className={fieldClass} value={cc} onChange={setCc} autoFocus />
                             </div>
                     )}
                     {showBcc && (
                             <div className="flex items-center gap-3 py-2">
                                 <label htmlFor="compose-bcc" className="w-14 shrink-0 text-[13px] text-muted-foreground">Bcc</label>
-                                <input
-                                    id="compose-bcc"
-                                    inputMode="email"
-                                    autoCapitalize="none"
-                                    autoCorrect="off"
-                                    spellCheck={false}
-                                    className={fieldClass}
-                                    value={bcc}
-                                    onChange={(e) => setBcc(e.target.value)}
-                                    autoFocus
-                                />
+                                <RecipientInput id="compose-bcc" className={fieldClass} value={bcc} onChange={setBcc} autoFocus />
                             </div>
                     )}
                     <div className="flex items-center gap-3 py-2">
@@ -523,6 +502,7 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext }: Co
                             className={cn(fieldClass, "font-medium")}
                             value={subject}
                             onChange={(e) => setSubject(e.target.value)}
+                            autoFocus={!!startTo && !replyContext && !draftContext}
                         />
                         <button
                             type="button"
