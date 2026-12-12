@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, RefreshCw, Search, Tags, X } from "lucide-react";
 
 import { useMailCheck } from "@/lib/mailCheck";
-import { MAIL_CHANGED, MailServiceAPI, folderOf, isRead, notifyUnreadChanged, type Email, type EmailListResponse, type Folder, type MailView } from "@/lib/api";
+import { MAIL_CHANGED, MailServiceAPI, folderOf, hasUnread, isRead, notifyUnreadChanged, type Email, type EmailListResponse, type Folder, type MailView } from "@/lib/api";
 import { errorMessage, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useDomain } from "@/lib/context/DomainContext";
@@ -63,6 +63,9 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
   // Sent mail and drafts are always read, so the filter only applies elsewhere
   const canFilterUnread = view !== "sent" && view !== "drafts";
   const unreadOnly = canFilterUnread && searchParams.get("unread") === "1";
+  // Folders list conversations, one row each; favorites, tags, drafts and
+  // the trash list single messages
+  const threaded = view === "inbox" || view === "sent" || view === "archive" || view === "spam" || view === "promotions";
   const { currentDomain, currentInbox, setCurrentInbox } = useDomain();
   const address = currentInbox ?? undefined;
   const { me } = useAuth();
@@ -117,6 +120,7 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
             address,
             owner,
             unread: unreadOnly,
+            threads: threaded,
             limit: PAGE_SIZE,
             offset,
           });
@@ -138,7 +142,7 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
     return () => {
       cancelled = true;
     };
-  }, [view, gathered, tagId, query, domainId, address, owner, unreadOnly, offset, reloadKey]);
+  }, [view, gathered, threaded, tagId, query, domainId, address, owner, unreadOnly, offset, reloadKey]);
 
   // Sending mail elsewhere in the app (compose) refreshes this list
   useEffect(() => {
@@ -190,11 +194,39 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
     setKept((e) => (e?.id === id ? change(e) : e));
   };
 
+  // Read marks the row's whole conversation read; unread, its newest message
   const setRead = (id: string, read: boolean) => {
     patch(id, (e) => {
       const flags = (e.flags ?? []).filter((f) => f !== "read" && f !== "seen");
-      return { ...e, flags: read ? [...flags, "read"] : flags };
+      const unread = e.thread_count ? (read ? 0 : Math.max(1, e.thread_unread ?? 0)) : e.thread_unread;
+      return { ...e, flags: read ? [...flags, "read"] : flags, thread_unread: unread };
     });
+  };
+
+  // An admin looking at another account's mail leaves it unread for its owner
+  const readsItself = (e: Email) => e.owner_id === me.user.id || e.owner_id === "";
+
+  // The messages of a conversation this row stands for: those in this
+  // listing's folder, inbox and account
+  const membersHere = async (row: Email): Promise<string[]> => {
+    if (!threaded || (row.thread_count ?? 0) < 2) return [row.id];
+    const all = await MailServiceAPI.getThread(row.id);
+    const here = all
+      .filter((m) => folderOf(m) === view)
+      .filter((m) => !owner || m.owner_id === owner)
+      .filter((m) => !currentDomain || m.domain === currentDomain.name)
+      .filter((m) => !address || view === "sent" || m.mailbox === address)
+      .map((m) => m.id);
+    return here.includes(row.id) ? here : [row.id, ...here];
+  };
+
+  // Opening a conversation reads every message in it
+  const handleThreadLoaded = (messages: Email[]) => {
+    const unread = messages.filter((m) => !isRead(m) && readsItself(m) && m.id !== selectedId);
+    if (unread.length === 0) return;
+    Promise.all(unread.map((m) => MailServiceAPI.markAsRead(m.id)))
+      .then(notifyUnreadChanged)
+      .catch((err) => console.error(err));
   };
 
   // Favorites and tags are the reader's own marks. In Favorites or a tag's
@@ -229,18 +261,19 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
     setSelectedId(id);
     setKept(emails.find((e) => e.id === id) ?? null);
 
-    // Opening a message marks it read, optimistically. An admin looking at
-    // another account's mail leaves it unread for its owner.
+    // Opening a message marks it read, optimistically; the rest of its
+    // conversation is read once loaded (handleThreadLoaded)
     const email = emails.find((e) => e.id === id);
-    const readsItself = email && (email.owner_id === me.user.id || email.owner_id === "");
-    if (email && readsItself && !isRead(email)) {
+    if (email && readsItself(email) && hasUnread(email)) {
       setRead(id, true);
-      MailServiceAPI.markAsRead(id)
-        .then(notifyUnreadChanged)
-        .catch((err) => {
-          setRead(id, false);
-          console.error(err);
-        });
+      if (!isRead(email)) {
+        MailServiceAPI.markAsRead(id)
+          .then(notifyUnreadChanged)
+          .catch((err) => {
+            setRead(id, false);
+            console.error(err);
+          });
+      }
     }
   };
 
@@ -250,7 +283,16 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
     if (!read && selectedId === id) setSelectedId(null);
 
     try {
-      await (read ? MailServiceAPI.markAsRead(id) : MailServiceAPI.markAsUnread(id));
+      const row = emails.find((e) => e.id === id);
+      if (read && row && (row.thread_unread ?? 0) > 0) {
+        // The whole conversation
+        const all = await MailServiceAPI.getThread(id);
+        await Promise.all(
+          all.filter((m) => m.id === id || (!isRead(m) && readsItself(m))).map((m) => MailServiceAPI.markAsRead(m.id))
+        );
+      } else {
+        await (read ? MailServiceAPI.markAsRead(id) : MailServiceAPI.markAsUnread(id));
+      }
       notifyUnreadChanged();
     } catch (err) {
       setRead(id, !read);
@@ -280,13 +322,20 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
       if (selectedId === id) setSelectedId(null);
     }
 
+    const row = emails.find((e) => e.id === id) ?? (kept?.id === id ? kept : undefined);
     try {
-      if (action === "archive") await MailServiceAPI.archiveEmail(id);
-      if (action === "delete") await MailServiceAPI.deleteEmail(id);
-      if (action === "restore") await MailServiceAPI.restoreEmail(id);
-      if (action === "destroy") await MailServiceAPI.deleteEmailPermanently(id);
-      if (action === "spam") await MailServiceAPI.fileEmail(id, "spam");
-      if (action === "inbox") await MailServiceAPI.fileEmail(id, "inbox");
+      // A conversation's row moves every message it stands for
+      const ids = row ? await membersHere(row) : [id];
+      await Promise.all(
+        ids.map((m) => {
+          if (action === "archive") return MailServiceAPI.archiveEmail(m);
+          if (action === "delete") return MailServiceAPI.deleteEmail(m);
+          if (action === "restore") return MailServiceAPI.restoreEmail(m);
+          if (action === "destroy") return MailServiceAPI.deleteEmailPermanently(m);
+          if (action === "spam") return MailServiceAPI.fileEmail(m, "spam");
+          return MailServiceAPI.fileEmail(m, "inbox");
+        })
+      );
       toast({ title: confirmations[action] });
       notifyUnreadChanged();
       if (!leaves) reload(true); // Its folder changed; show where it is now
@@ -443,6 +492,7 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
           onToggleRead={handleToggleRead}
           onToggleFavorite={handleToggleFavorite}
           onToggleTag={handleToggleTag}
+          onThreadLoaded={handleThreadLoaded}
         />
       </section>
     </div>

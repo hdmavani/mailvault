@@ -21,7 +21,7 @@ const groups: { label: string; pages: Page[] }[] = [
     {
         label: "Your account",
         pages: [
-            { key: "account", href: "/settings", label: "Account", icon: UserRound, title: "Account", description: "Your addresses, profile and password." },
+            { key: "account", href: "/settings", label: "Account", icon: UserRound, title: "Account", description: "Your addresses, profile, password, two-step sign-in and notifications." },
             { key: "contacts", href: "/settings/contacts", label: "Contacts", icon: BookUser, title: "Contacts", description: "People you write to, saved to pick by name when you compose. Only you see your contacts." },
             { key: "templates", href: "/settings/templates", label: "Templates", icon: FileText, title: "Templates", description: "Saved replies you can drop into any message." },
             { key: "tags", href: "/settings/tags", label: "Tags", icon: Tags, title: "Tags", description: "Names you put on messages to find them again. Only you see your tags." },

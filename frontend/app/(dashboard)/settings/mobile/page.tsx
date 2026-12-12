@@ -7,6 +7,7 @@ import { errorMessage, formatBytes } from "@/lib/format";
 import { buttonStyles } from "@/components/ui/Button";
 import { CopyField } from "@/components/ui/CopyButton";
 import { FormMessage } from "@/components/ui/Field";
+import { Section } from "@/components/settings/Section";
 
 // The phone apps: download the Android app straight from this server, and
 // what to type into it
@@ -102,15 +103,3 @@ export default function MobileAppPage() {
     );
 }
 
-// Laid out like the Account page: what it is on the left, the rest on the right
-function Section({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {
-    return (
-        <section className="grid gap-x-12 gap-y-5 border-t py-8 first:border-t-0 first:pt-2 md:grid-cols-[220px_minmax(0,1fr)]">
-            <div>
-                <h2 className="text-sm font-medium">{title}</h2>
-                <p className="mt-1 text-[13px] leading-5 text-muted-foreground">{description}</p>
-            </div>
-            <div className="space-y-5">{children}</div>
-        </section>
-    );
-}

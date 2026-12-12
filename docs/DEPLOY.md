@@ -233,8 +233,17 @@ sudo -u mailservice CONFIG_PATH=/etc/mailservice/maild.yaml \
 ```
 
 Give `admin` / `$ADMIN_PASSWORD` to the operator privately, then `unset ADMIN_PASSWORD`.
-They should change it after signing in at `https://$HOST`. maild logs a warning at startup for
+They should change it after signing in at `https://$HOST`, and turn on two-step sign-in
+(Settings → Account) so the password alone isn't enough. maild logs a warning at startup for
 as long as no active admin exists.
+
+An admin who loses both their phone and their recovery codes gets back in with the password
+only after this, run on the server (another admin can do the same from Settings → Accounts):
+
+```bash
+sudo -u mailservice /opt/mailservice/current/bin/create-admin -config /etc/mailservice/maild.yaml \
+  -username admin -reset-two-factor
+```
 
 ### 7. Add the mail domain
 

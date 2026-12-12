@@ -3,6 +3,7 @@ package com.mailservice.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -26,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +57,10 @@ fun SignInScreen(vm: AppViewModel) {
     var showPassword by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(vm.notice) }
+    // Two-step sign-in: the password was right and the account wants a code
+    var needCode by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun submit() {
@@ -62,10 +68,23 @@ fun SignInScreen(vm: AppViewModel) {
         busy = true
         error = null
         scope.launch {
-            error = vm.signIn(server, username, password)
+            val result = vm.signIn(server, username, password, if (needCode) code else null)
             busy = false
-            if (error == null) password = ""
+            error = result.error
+            needCode = result.needCode
+            if (result.error == null && !result.needCode) {
+                password = ""
+                code = ""
+            }
         }
+    }
+
+    fun startOver() {
+        needCode = false
+        code = ""
+        recovery = false
+        password = ""
+        error = null
     }
 
     Scaffold { padding ->
@@ -95,6 +114,45 @@ fun SignInScreen(vm: AppViewModel) {
                     }
                 }
                 Text("Sign in to your mail", style = MaterialTheme.typography.headlineSmall)
+                if (needCode) {
+                    Text(
+                        if (recovery) "Enter one of the recovery codes you saved when you turned on two-step sign-in."
+                        else "Open your authenticator app and enter the code it shows for this server.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = code,
+                        onValueChange = { code = it.take(20) },
+                        label = { Text(if (recovery) "Recovery code" else "Code") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (recovery) KeyboardType.Ascii else KeyboardType.NumberPassword,
+                            imeAction = ImeAction.Done,
+                            autoCorrectEnabled = false,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { contentType = ContentType.SmsOtpCode },
+                    )
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Button(onClick = { submit() }, enabled = !busy && code.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text("Sign in")
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = {
+                            recovery = !recovery
+                            code = ""
+                            error = null
+                        }) { Text(if (recovery) "Use the authenticator app" else "Use a recovery code") }
+                        TextButton(onClick = { startOver() }) { Text("Start over") }
+                    }
+                    return@Column
+                }
                 Text(
                     "Use your dashboard's address and the username and password you sign in with there.",
                     style = MaterialTheme.typography.bodyMedium,

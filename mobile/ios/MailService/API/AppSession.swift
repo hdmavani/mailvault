@@ -50,9 +50,9 @@ final class AppSession: ObservableObject {
         })
     }
 
-    func signIn(server: String, username: String, password: String) async throws {
+    func signIn(server: String, username: String, password: String, code: String? = nil) async throws {
         let url = try ServerAddress.normalize(server)
-        let response = try await APIClient.login(server: url, username: username, password: password)
+        let response = try await APIClient.login(server: url, username: username, password: password, code: code)
         UserDefaults.standard.set(url.absoluteString, forKey: Self.lastServerKey)
         KeychainStore.save(SavedSession(server: url.absoluteString, token: response.token, username: response.user.username))
         self.username = response.user.username

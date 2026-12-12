@@ -182,6 +182,7 @@ func (s *Server) Routes() http.Handler {
 			// A message decoded for the mobile apps, and its attachments
 			r.Get("/api/emails/{id}/content", s.handleGetEmailContent)
 			r.Get("/api/emails/{id}/attachments/{index}", s.handleGetAttachment)
+			r.Get("/api/emails/{id}/thread", s.handleGetThread)
 			// Domains the account can use (all of them, for admins)
 			r.Get("/api/domains", s.handleListDomains)
 			// The account's own tags
@@ -226,6 +227,13 @@ func (s *Server) Routes() http.Handler {
 			// Current account
 			r.Patch("/api/me", s.handleUpdateMe)
 			r.Post("/api/user/password", s.handleUpdatePassword)
+
+			// Two-step sign-in with an authenticator app
+			r.Get("/api/me/two-factor", s.handleTwoFactorStatus)
+			r.Post("/api/me/two-factor/setup", s.handleTwoFactorSetup)
+			r.Post("/api/me/two-factor/enable", s.handleTwoFactorEnable)
+			r.Post("/api/me/two-factor/disable", s.handleTwoFactorDisable)
+			r.Post("/api/me/two-factor/recovery-codes", s.handleTwoFactorRecoveryCodes)
 
 			r.Delete("/api/emails/{id}/permanent", s.handleDeletePermanently)
 
@@ -281,6 +289,7 @@ func (s *Server) Routes() http.Handler {
 				r.Post("/api/admin/users", s.handleAdminCreateUser)
 				r.Patch("/api/admin/users/{id}", s.handleAdminUpdateUser)
 				r.Post("/api/admin/users/{id}/password", s.handleAdminResetPassword)
+				r.Delete("/api/admin/users/{id}/two-factor", s.handleAdminDisableTwoFactor)
 				r.Delete("/api/admin/users/{id}", s.handleAdminDeleteUser)
 
 				// Inboxes, held by an account or by no one (admins manage those)

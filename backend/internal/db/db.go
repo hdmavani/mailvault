@@ -63,6 +63,8 @@ var migrations = []string{
 	"migrations/000014_sessions.up.sql",
 	"migrations/000015_favorites_tags.up.sql",
 	"migrations/000016_contacts.up.sql",
+	"migrations/000017_two_factor.up.sql",
+	"migrations/000018_threads.up.sql",
 }
 
 // RunMigrations executes database migrations

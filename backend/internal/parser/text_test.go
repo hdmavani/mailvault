@@ -140,3 +140,20 @@ func TestOpenAttachment(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageIDs(t *testing.T) {
+	got := MessageIDs("<a@x> <b@y>\r\n <a@x>   junk <c@z>")
+	want := []string{"<a@x>", "<b@y>", "<c@z>"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("MessageIDs = %v", got)
+	}
+	if got := MessageIDs("bare@id"); len(got) != 1 || got[0] != "<bare@id>" {
+		t.Errorf("bare = %v", got)
+	}
+	if got := MessageIDs("two words"); len(got) != 0 {
+		t.Errorf("not an id = %v", got)
+	}
+	if NormalizeMessageID(" <m@h> ") != "<m@h>" || NormalizeMessageID("") != "" {
+		t.Error("NormalizeMessageID")
+	}
+}

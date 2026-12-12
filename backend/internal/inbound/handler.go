@@ -210,6 +210,7 @@ func (h *Handler) Handle(w http.ResponseWriter, r *http.Request) {
 		emailRecord.Sender = headers.From
 		emailRecord.Recipients = headers.To
 		emailRecord.Subject = headers.Subject
+		emailRecord.References = headers.References
 		if h.classify != nil {
 			emailRecord.Flags = append(emailRecord.Flags, h.classify(ctx, ownerID, headers)...)
 		}

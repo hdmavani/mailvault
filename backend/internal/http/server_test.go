@@ -80,6 +80,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	})
 
 	users := user.NewRepository(database)
+	users.SetSealer(testSealer(t)) // authenticator secrets, encrypted as on a server
 	// Secrets are encrypted at rest in tests, as on an installed server
 	domains := domain.NewRepository(database)
 	domains.SetSealer(testSealer(t))

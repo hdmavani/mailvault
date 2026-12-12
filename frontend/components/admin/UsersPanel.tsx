@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { AtSign, Ban, CircleCheck, Inbox, KeyRound, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Trash2, UserPlus, X } from "lucide-react";
+import { AtSign, Ban, CircleCheck, Inbox, KeyRound, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Search, ShieldCheck, ShieldOff, Trash2, UserPlus, X } from "lucide-react";
 import { AdminAPI, type AdminUser, type Role } from "@/lib/api";
 import { errorMessage, formatRelative } from "@/lib/format";
 import { Avatar } from "@/components/ui/Avatar";
@@ -89,6 +89,24 @@ export function UsersPanel({ users, domains, currentUserId, onChange }: UsersPan
         }
     }
 
+    // For someone who lost their phone and their recovery codes
+    async function resetTwoFactor(user: AdminUser) {
+        const ok = await confirm({
+            title: `Turn off two-step sign-in for ${user.username}?`,
+            description: "They sign in with only their password until they turn it on again. Check that it's really them asking, since this is what someone with a stolen password would want.",
+            confirmLabel: "Turn off",
+            destructive: true,
+        });
+        if (!ok) return;
+        try {
+            await AdminAPI.resetTwoFactor(user.id);
+            toast({ title: `Two-step sign-in is off for ${user.username}` });
+            onChange();
+        } catch (err) {
+            toast({ title: "Couldn't turn it off", description: errorMessage(err), tone: "error" });
+        }
+    }
+
     async function remove(user: AdminUser) {
         const count = user.mailboxes.length;
         const ok = await confirm({
@@ -148,6 +166,11 @@ export function UsersPanel({ users, domains, currentUserId, onChange }: UsersPan
                                             <div className="flex items-center gap-1.5">
                                                 <span className="font-medium">{user.username}</span>
                                                 {user.role === "admin" && <Badge variant="brand">Admin</Badge>}
+                                                {user.two_factor && (
+                                                    <span title="Signs in with a code from an authenticator app" className="text-muted-foreground">
+                                                        <ShieldCheck className="h-3.5 w-3.5" aria-label="Two-step sign-in on" />
+                                                    </span>
+                                                )}
                                                 {isSelf && <span className="text-xs text-muted-foreground">you</span>}
                                             </div>
                                             <p className="max-w-[220px] truncate text-xs text-muted-foreground">{user.email || "No email"}</p>
@@ -193,6 +216,9 @@ export function UsersPanel({ users, domains, currentUserId, onChange }: UsersPan
                                         <MenuItem icon={AtSign} onSelect={() => setAddingTo(user)}>Add address</MenuItem>
                                         <MenuItem icon={Pencil} onSelect={() => setEditing(user)}>Edit account</MenuItem>
                                         <MenuItem icon={KeyRound} onSelect={() => setResetting(user)}>Reset password</MenuItem>
+                                        {user.two_factor && !isSelf && (
+                                            <MenuItem icon={ShieldOff} onSelect={() => resetTwoFactor(user)}>Turn off two-step sign-in</MenuItem>
+                                        )}
                                         {!isSelf && (
                                             <>
                                                 <MenuItem

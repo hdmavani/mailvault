@@ -31,6 +31,7 @@ import com.mailservice.app.util.Quote
 import com.mailservice.app.util.folderOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import com.mailservice.app.notify.NewMail
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -160,7 +161,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) { endSession("Your session ended. Sign in again.") }
     }
 
+    // New-mail notifications, this phone's choice
+    var notificationsOn by mutableStateOf(NewMail.enabled(app) && NewMail.permitted(app))
+        private set
+
+    fun setNotifications(on: Boolean) {
+        val context = getApplication<Application>()
+        NewMail.setEnabled(context, on)
+        notificationsOn = on && NewMail.permitted(context)
+    }
+
     private fun start(session: SavedSession) {
+        NewMail.schedule(getApplication())
         api = client(session)
         server = session.server
         username = session.username
@@ -173,23 +185,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Session ---
 
-    suspend fun signIn(serverInput: String, user: String, password: String): String? {
+    // What a sign-in attempt came to: signed in (no error, no code needed),
+    // a message to show, or a request for the two-step code
+    data class SignInResult(val error: String? = null, val needCode: Boolean = false)
+
+    suspend fun signIn(serverInput: String, user: String, password: String, code: String? = null): SignInResult {
         val address = try {
             ServerAddress.normalize(serverInput)
         } catch (e: IllegalArgumentException) {
-            return e.message
+            return SignInResult(e.message)
         }
-        if (user.isBlank() || password.isEmpty()) return "Enter your username and password."
+        if (user.isBlank() || password.isEmpty()) return SignInResult("Enter your username and password.")
         return try {
-            val res = ApiClient(address, null).login(user.trim(), password)
+            val res = ApiClient(address, null).login(user.trim(), password, code?.trim())
             val session = SavedSession(address, res.user.username, res.token)
             store.save(session)
             start(session)
-            null
+            SignInResult()
         } catch (e: ApiException) {
-            e.message
+            when {
+                // The password was right; ask for the code (without a message
+                // the first time)
+                e.twoFactor && code.isNullOrBlank() -> SignInResult(needCode = true)
+                e.twoFactor -> SignInResult(e.message, needCode = true)
+                else -> SignInResult(e.message)
+            }
         } catch (e: IOException) {
-            "Couldn't reach $address. Check the address and your connection."
+            SignInResult("Couldn't reach $address. Check the address and your connection.")
         }
     }
 
@@ -207,6 +229,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun endSession(message: String?) {
         if (!signedIn) return
+        NewMail.cancel(getApplication())
         store.clear()
         api = null
         signedIn = false

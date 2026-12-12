@@ -325,6 +325,7 @@ func (s *Server) handleSendEmail(w http.ResponseWriter, r *http.Request) {
 		Domain:     domainName,
 		Mailbox:    "sent",
 		MessageID:  sendReq.MessageID,
+		References: append([]string{sendReq.InReplyTo}, sendReq.References...),
 		Sender:     displayAddress(from),
 		Recipients: recipients,
 		Subject:    req.Subject,

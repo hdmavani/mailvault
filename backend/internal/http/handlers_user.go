@@ -130,6 +130,10 @@ func tooManyPasswordAttempts(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(tooMany.RetryAfter.Seconds()))))
+	if tooMany.Codes {
+		http.Error(w, "Too many wrong codes. Try again later.", http.StatusTooManyRequests)
+		return true
+	}
 	http.Error(w, "Too many incorrect passwords. Try again later.", http.StatusTooManyRequests)
 	return true
 }

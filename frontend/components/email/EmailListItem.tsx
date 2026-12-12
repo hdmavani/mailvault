@@ -2,7 +2,7 @@
 
 import { cn } from "@/lib/utils"
 import { decodeMimeWords, displayName, formatListDate, parseAddress } from "@/lib/format"
-import { isRead, type Email, type Folder } from "@/lib/api"
+import { hasUnread, type Email, type Folder } from "@/lib/api"
 import { useTags } from "@/lib/context/TagsContext"
 import { Badge } from "@/components/ui/Badge"
 import { Avatar } from "@/components/ui/Avatar"
@@ -36,7 +36,9 @@ const MAX_TAGS = 2
 export function EmailListItem({ email, folder, showFolder, isSelected, onClick, onToggleFavorite }: EmailListItemProps) {
     const { byId } = useTags()
     const outgoing = folder === "sent" || folder === "drafts"
-    const unread = !isRead(email) && !outgoing
+    const unread = hasUnread(email) && !outgoing
+    // A conversation shows how many messages it has
+    const count = email.thread_count && email.thread_count > 1 ? email.thread_count : 0
 
     // Outgoing mail is identified by who it goes to; everything else by who sent it
     const counterpart = outgoing
@@ -81,8 +83,15 @@ export function EmailListItem({ email, folder, showFolder, isSelected, onClick, 
 
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="flex items-baseline justify-between gap-3">
-                        <span className={cn("truncate text-[13px] leading-5", unread ? "font-semibold" : "text-foreground/85")}>
-                            {counterpart}
+                        <span className="flex min-w-0 items-baseline gap-1.5">
+                            <span className={cn("truncate text-[13px] leading-5", unread ? "font-semibold" : "text-foreground/85")}>
+                                {counterpart}
+                            </span>
+                            {count > 0 && (
+                                <span className="shrink-0 text-xs tabular-nums text-muted-foreground" aria-label={`${count} messages`}>
+                                    {count}
+                                </span>
+                            )}
                         </span>
                         <time className={cn("shrink-0 text-xs tabular-nums", unread ? "text-foreground" : "text-muted-foreground")}>
                             {formatListDate(email.received_at)}

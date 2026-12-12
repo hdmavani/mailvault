@@ -24,6 +24,12 @@ export interface Email {
   // Your own marks: no other account sees them, and you don't see theirs
   favorite: boolean;
   tags: string[] | null; // IDs of your tags on it
+  // Its conversation (Message-ID, In-Reply-To, References)
+  thread_id?: string;
+  // Threaded listings only: messages in the conversation you can read, and
+  // how many of them are unread
+  thread_count?: number;
+  thread_unread?: number;
 }
 
 export interface EmailListResponse {
@@ -42,6 +48,7 @@ export interface EmailFilters {
   address?: string; // one inbox
   q?: string;
   unread?: boolean; // only messages not yet read
+  threads?: boolean; // one row per conversation, its newest message here
   limit?: number;
   offset?: number;
 }
@@ -79,6 +86,7 @@ export interface User {
   email: string;
   role: Role;
   status: AccountStatus;
+  two_factor: boolean; // signs in with a code from an authenticator app too
   last_login_at?: string;
   created_at: string;
   updated_at: string;
@@ -275,11 +283,29 @@ export type CloudflareConnectInput =
   | { token_id: string; inbound_url: string };
 
 export class ApiError extends Error {
-  // retryAfter is the server's Retry-After in seconds, when it sent one (429)
-  constructor(readonly status: number, message: string, readonly retryAfter?: number) {
+  // retryAfter is the server's Retry-After in seconds, when it sent one (429).
+  // twoFactor: sign-in needs a code from the authenticator app (or the one
+  // sent was wrong).
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly retryAfter?: number,
+    readonly twoFactor = false
+  ) {
     super(message);
     this.name = "ApiError";
   }
+}
+
+export interface TwoFactorStatus {
+  enabled: boolean;
+  recovery_codes_left: number;
+}
+
+export interface TwoFactorSetup {
+  secret: string; // to type into the app by hand
+  uri: string;
+  qr: string; // data: URL of a PNG to scan
 }
 
 // A mobile app this server offers (GET /api/apps)
@@ -331,7 +357,8 @@ async function send(path: string, { json, headers, ...init }: RequestOptions = {
     throw new ApiError(
       response.status,
       message || response.statusText || "Request failed",
-      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : undefined,
+      response.headers.get("X-Two-Factor") === "required"
     );
   }
 
@@ -348,8 +375,13 @@ async function done(path: string, options?: RequestOptions): Promise<void> {
 }
 
 export const MailServiceAPI = {
-  login(username: string, password: string) {
-    return json<{ token: string; user: User }>("/api/login", { method: "POST", json: { username, password } });
+  // code: from the authenticator app (or a recovery code), for accounts
+  // with two-step sign-in; sent again with the password
+  login(username: string, password: string, code?: string) {
+    return json<{ token: string; user: User }>("/api/login", {
+      method: "POST",
+      json: code ? { username, password, code } : { username, password },
+    });
   },
 
   // Ends the session: maild clears the cookie
@@ -360,6 +392,18 @@ export const MailServiceAPI = {
 
   // Current account
   me: () => json<Me>("/api/me"),
+
+  // Two-step sign-in. Turning it on signs out every other session; maild
+  // sets a new session cookie so this one stays signed in.
+  twoFactorStatus: () => json<TwoFactorStatus>("/api/me/two-factor"),
+  setupTwoFactor: (password: string) =>
+    json<TwoFactorSetup>("/api/me/two-factor/setup", { method: "POST", json: { password } }),
+  enableTwoFactor: (code: string) =>
+    json<{ recovery_codes: string[] }>("/api/me/two-factor/enable", { method: "POST", json: { code } }),
+  disableTwoFactor: (password: string, code: string) =>
+    done("/api/me/two-factor/disable", { method: "POST", json: { password, code } }),
+  newRecoveryCodes: (password: string, code: string) =>
+    json<{ recovery_codes: string[] }>("/api/me/two-factor/recovery-codes", { method: "POST", json: { password, code } }),
   updateProfile: (profile: { email: string }) => json<Me>("/api/me", { method: "PATCH", json: profile }),
   // A password change signs out every other session; maild sets a new
   // session cookie so this one stays signed in
@@ -383,6 +427,7 @@ export const MailServiceAPI = {
     if (filters.address) params.set("address", filters.address);
     if (filters.q) params.set("q", filters.q);
     if (filters.unread) params.set("unread", "1");
+    if (filters.threads) params.set("threads", "1");
     if (filters.limit) params.set("limit", String(filters.limit));
     if (filters.offset) params.set("offset", String(filters.offset));
     const qs = params.toString();
@@ -390,6 +435,12 @@ export const MailServiceAPI = {
   },
 
   getEmail: (id: string) => json<Email>(`/api/emails/${id}`),
+
+  /** The conversation the message is part of, oldest first (drafts and the trash left out, except this message) */
+  async getThread(id: string): Promise<Email[]> {
+    const res = await json<{ emails: Email[] | null }>(`/api/emails/${id}/thread`);
+    return res.emails ?? [];
+  },
 
   /**
    * Raw .eml bytes, kept binary so non-UTF-8 messages parse correctly
@@ -497,6 +548,8 @@ export const AdminAPI = {
   createUser: (input: NewUserInput) => json<AdminUser>("/api/admin/users", { method: "POST", json: input }),
   updateUser: (id: string, update: UserUpdate) => json<AdminUser>(`/api/admin/users/${id}`, { method: "PATCH", json: update }),
   resetPassword: (id: string, password: string) => done(`/api/admin/users/${id}/password`, { method: "POST", json: { password } }),
+  // For someone who lost their phone and their recovery codes
+  resetTwoFactor: (id: string) => json<AdminUser>(`/api/admin/users/${id}/two-factor`, { method: "DELETE" }),
   deleteUser: (id: string) => done(`/api/admin/users/${id}`, { method: "DELETE" }),
 
   // Addresses an account reads and sends as
@@ -564,6 +617,13 @@ export function notifyUnreadChanged() {
 
 export function isRead(email: Pick<Email, "flags">): boolean {
   return !!email.flags?.includes("read");
+}
+
+// Whether a list row has anything unread: in a threaded listing, any message
+// of its conversation; otherwise the message itself
+export function hasUnread(email: Pick<Email, "flags" | "thread_count" | "thread_unread">): boolean {
+  if (email.thread_count) return (email.thread_unread ?? 0) > 0;
+  return !isRead(email);
 }
 
 // The folder a message is in now, for screens that gather mail from all of

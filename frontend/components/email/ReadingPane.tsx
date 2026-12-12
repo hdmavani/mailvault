@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react"
 import PostalMime, { type Address, type Attachment, type Email as ParsedEmail } from "postal-mime"
+import { inlineImages, mailboxOf } from "@/lib/parsedMail"
 import {
     Archive,
     ArrowLeft,
@@ -12,7 +13,6 @@ import {
     Inbox,
     Mail,
     MailOpen,
-    Paperclip,
     Pencil,
     Printer,
     Reply,
@@ -26,7 +26,7 @@ import {
 } from "lucide-react"
 
 import { MailServiceAPI, type Email, type Folder } from "@/lib/api"
-import { decodeMimeWords, displayName, errorMessage, formatBytes, formatDateTime, parseAddress } from "@/lib/format"
+import { decodeMimeWords, displayName, errorMessage, formatDateTime, parseAddress } from "@/lib/format"
 import { Avatar } from "@/components/ui/Avatar"
 import { Button } from "@/components/ui/Button"
 import { Skeleton } from "@/components/ui/Skeleton"
@@ -40,6 +40,8 @@ import { TagMenu } from "@/components/tags/TagMenu"
 import { ContactDialog } from "@/components/contacts/ContactDialog"
 import { FavoriteButton } from "./FavoriteButton"
 import { MessageBody, type MessageBodyHandle } from "./MessageBody"
+import { AttachmentList } from "./AttachmentList"
+import { ThreadMessage } from "./ThreadMessage"
 import { printEmail } from "@/lib/print"
 import { HeaderDetails } from "./HeaderDetails"
 import { OriginalDialog } from "./OriginalDialog"
@@ -60,6 +62,8 @@ interface ReadingPaneProps {
     onToggleRead: (id: string, read: boolean) => void
     onToggleFavorite: (id: string, on: boolean) => void
     onToggleTag: (id: string, tagId: string, on: boolean) => void
+    // Every message of the open conversation the reader can see, once loaded
+    onThreadLoaded?: (messages: Email[]) => void
 }
 
 interface LoadedMessage {
@@ -70,40 +74,6 @@ interface LoadedMessage {
     attachments: Attachment[]
 }
 
-function mailboxOf(address?: Address): { name: string; address: string } | null {
-    if (!address) return null
-    if (address.address) return { name: address.name, address: address.address }
-    const first = address.group?.[0]
-    return first ? { name: first.name, address: first.address } : null
-}
-
-function toBase64(buffer: ArrayBuffer): string {
-    const bytes = new Uint8Array(buffer)
-    let binary = ""
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-    }
-    return btoa(binary)
-}
-
-// Inline images (signatures, logos) are referenced as cid: URLs; swap in
-// data URIs so they render, and leave them out of the attachment list
-function inlineImages(parsed: ParsedEmail): { html?: string; attachments: Attachment[] } {
-    let html = parsed.html
-    const attachments: Attachment[] = []
-
-    for (const att of parsed.attachments) {
-        const cid = att.contentId?.replace(/^<|>$/g, "")
-        if (html && cid && typeof att.content !== "string" && html.includes(`cid:${cid}`)) {
-            html = html.split(`cid:${cid}`).join(`data:${att.mimeType};base64,${toBase64(att.content)}`)
-            continue
-        }
-        attachments.push(att)
-    }
-
-    return { html, attachments }
-}
-
 // The address the user received this message at, used as From when replying
 function identityFor(email: Email): string {
     if (email.mailbox.includes("@")) return email.mailbox
@@ -111,19 +81,6 @@ function identityFor(email: Email): string {
         .map((r) => parseAddress(r).address)
         .find((a) => a.toLowerCase().endsWith(`@${email.domain.toLowerCase()}`))
     return own ?? `support@${email.domain}`
-}
-
-function downloadAttachment(att: Attachment) {
-    const url = URL.createObjectURL(new Blob([att.content], { type: att.mimeType }))
-    const link = document.createElement("a")
-    link.href = url
-    link.download = att.filename || "attachment"
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
-function attachmentSize(att: Attachment) {
-    return typeof att.content === "string" ? att.content.length : att.content.byteLength
 }
 
 // Reply (or Edit draft) leads in the brand color; delete is red
@@ -141,8 +98,13 @@ export function ReadingPane({
     onToggleRead,
     onToggleFavorite,
     onToggleTag,
+    onThreadLoaded,
 }: ReadingPaneProps) {
     const [message, setMessage] = useState<LoadedMessage | null>(null)
+    // The rest of the conversation: what came before and after this message
+    const [thread, setThread] = useState<Email[]>([])
+    const threadLoaded = useRef(onThreadLoaded)
+    threadLoaded.current = onThreadLoaded
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [attempt, setAttempt] = useState(0)
@@ -186,6 +148,16 @@ export function ReadingPane({
             .finally(() => {
                 if (!cancelled) setLoading(false)
             })
+
+        // The conversation loads beside it; the message shows without it
+        setThread([])
+        MailServiceAPI.getThread(emailId)
+            .then((messages) => {
+                if (cancelled) return
+                setThread(messages)
+                threadLoaded.current?.(messages)
+            })
+            .catch((err) => console.error(err))
 
         return () => {
             cancelled = true
@@ -242,6 +214,10 @@ export function ReadingPane({
     }
 
     const { email, parsed, html, attachments } = message
+    const others = thread.filter((m) => m.id !== email.id)
+    const openAt = Date.parse(email.received_at)
+    const earlier = others.filter((m) => Date.parse(m.received_at) <= openAt)
+    const later = others.filter((m) => Date.parse(m.received_at) > openAt)
     const isSent = email.mailbox === "sent"
     const from = mailboxOf(parsed.from) ?? parseAddress(decodeMimeWords(email.sender || ""))
     const mailboxes = (list?: Address[]) =>
@@ -276,7 +252,8 @@ export function ReadingPane({
 
         openCompose({
             messageId: email.message_id,
-            references: [],
+            // The thread so far, so every mail program keeps the reply with it
+            references: parsed.references?.match(/<[^<>\s]+>/g) ?? [],
             sender: to,
             myIdentity: isSent ? parseAddress(email.sender).address : identityFor(email),
             subject,
@@ -547,6 +524,15 @@ export function ReadingPane({
                         </div>
                     )}
 
+                    {/* Earlier messages of the conversation, one line each */}
+                    {earlier.length > 0 && (
+                        <div className="mt-4 border-t">
+                            {earlier.map((m) => (
+                                <ThreadMessage key={m.id} email={m} />
+                            ))}
+                        </div>
+                    )}
+
                     {/* Who it's from carries the weight; everything else waits behind Details */}
                     <div className="mt-5 flex items-start gap-3">
                         <Avatar
@@ -612,31 +598,14 @@ export function ReadingPane({
                         />
                     </div>
 
-                    {attachments.length > 0 && (
-                        <div className="mt-8 border-t pt-5">
-                            <p className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <Paperclip className="h-3.5 w-3.5" />
-                                {attachments.length} {attachments.length === 1 ? "attachment" : "attachments"}
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                                {attachments.map((att, i) => (
-                                    <button
-                                        key={i}
-                                        type="button"
-                                        onClick={() => downloadAttachment(att)}
-                                        className="group flex max-w-xs items-center gap-3 rounded-lg border py-2 pl-2 pr-3 text-left transition-colors hover:bg-accent/60"
-                                    >
-                                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-secondary text-[10px] font-medium uppercase text-muted-foreground">
-                                            {(att.filename?.split(".").pop() || "file").slice(0, 4)}
-                                        </span>
-                                        <span className="min-w-0">
-                                            <span className="block truncate text-[13px] font-medium">{att.filename || "attachment"}</span>
-                                            <span className="block text-xs text-muted-foreground">{formatBytes(attachmentSize(att))}</span>
-                                        </span>
-                                        <Download className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
-                                    </button>
-                                ))}
-                            </div>
+                    <AttachmentList attachments={attachments} />
+
+                    {/* Later messages of the conversation */}
+                    {later.length > 0 && (
+                        <div className="mt-8 border-t">
+                            {later.map((m) => (
+                                <ThreadMessage key={m.id} email={m} />
+                            ))}
                         </div>
                     )}
                 </article>

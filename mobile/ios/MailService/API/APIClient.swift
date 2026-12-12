@@ -5,6 +5,9 @@ import Foundation
 struct APIError: LocalizedError, Sendable {
     let status: Int
     let message: String
+    // Sign-in needs a code from the authenticator app (or the one sent was
+    // wrong); maild says so with X-Two-Factor
+    var twoFactor = false
 
     var errorDescription: String? { message }
 }
@@ -133,7 +136,8 @@ struct APIClient: Sendable {
             } else {
                 message = text
             }
-            throw APIError(status: http.statusCode, message: message)
+            let twoFactor = http.value(forHTTPHeaderField: "X-Two-Factor") == "required"
+            throw APIError(status: http.statusCode, message: message, twoFactor: twoFactor)
         }
         return data
     }
@@ -178,12 +182,13 @@ struct APIClient: Sendable {
 
 // The calls the app makes (see mobile/README.md, "API used")
 extension APIClient {
-    static func login(server: URL, username: String, password: String) async throws -> LoginResponse {
+    // code: from the authenticator app, or a recovery code, for accounts with
+    // two-step sign-in; sent again together with the password
+    static func login(server: URL, username: String, password: String, code: String? = nil) async throws -> LoginResponse {
         let client = APIClient(baseURL: server, token: nil)
-        return try await client.json(
-            LoginResponse.self, "POST", "/api/login",
-            body: .json(["username": username, "password": password])
-        )
+        var fields = ["username": username, "password": password]
+        if let code, !code.isEmpty { fields["code"] = code }
+        return try await client.json(LoginResponse.self, "POST", "/api/login", body: .json(fields))
     }
 
     // Ends the session on the server; failures don't matter, the token is

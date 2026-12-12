@@ -143,6 +143,7 @@ func main() {
 			os.Exit(1)
 		}
 		domainRepo.SetSealer(sealer)
+		userRepo.SetSealer(sealer) // authenticator secrets for two-step sign-in
 		if n, err := domainRepo.EncryptStored(context.Background()); err != nil {
 			log.Error("failed to encrypt stored domain secrets", "error", err)
 			os.Exit(1)
@@ -154,6 +155,23 @@ func main() {
 			"and Cloudflare tokens can't be saved. Generate one with: openssl rand -hex 32")
 	}
 	cfTokens := cftoken.NewStore(database, sealer)
+
+	// Conversations: messages stored before threading existed get their
+	// thread from their headers, in the background so startup isn't held up
+	go func() {
+		n, err := emailRepo.BackfillThreads(context.Background(), func(path string) (string, []string, error) {
+			h, err := parser.ParseHeaders(mailStore.Get(path))
+			if err != nil {
+				return "", nil, err
+			}
+			return h.MessageID, h.References, nil
+		})
+		if err != nil {
+			log.Error("failed to group stored mail into conversations", "error", err)
+		} else if n > 0 {
+			log.Info("grouped stored mail into conversations", "count", n)
+		}
+	}()
 
 	// The dashboard, served on the same port as the API
 	web, err := webui.New(cfg.Web.Root)
