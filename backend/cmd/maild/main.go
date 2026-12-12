@@ -24,6 +24,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/parser"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
+	"github.com/hdmavani/mailvault/internal/signature"
 	"github.com/hdmavani/mailvault/internal/tag"
 	"github.com/hdmavani/mailvault/internal/templates"
 	"github.com/hdmavani/mailvault/internal/user"
@@ -184,7 +185,7 @@ func main() {
 	}
 
 	// Create HTTP server
-	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tagRepo, contactRepo, blocklist, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
+	server := httpserver.New(cfg, log, emailRepo, userRepo, domainRepo, settingsRepo, mailboxRepo, templateRepo, tagRepo, contactRepo, signature.NewRepository(database), blocklist, tokenRepo, cfTokens, authService, mailStore, cfIPChecker, hmacVerifier, web)
 
 	// The Android app, offered for download when this build includes it
 	android, err := mobileapp.Embedded()

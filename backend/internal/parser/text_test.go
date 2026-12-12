@@ -157,3 +157,17 @@ func TestMessageIDs(t *testing.T) {
 		t.Error("NormalizeMessageID")
 	}
 }
+
+func TestHTMLToText(t *testing.T) {
+	for in, want := range map[string]string{
+		"Milo Varga<div>Team Example</div>":               "Milo Varga\nTeam Example",
+		"<div>One</div><div>Two</div>":                    "One\nTwo",
+		"<div>One</div>\n  <div>Two</div>":                "One\nTwo",
+		"<p>Para one</p><p><br></p><p>Para two</p>":       "Para one\n\nPara two",
+		"Name<br>Title<br><a href=\"https://x\">Site</a>": "Name\nTitle\nSite",
+	} {
+		if got := HTMLToText(in); got != want {
+			t.Errorf("HTMLToText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

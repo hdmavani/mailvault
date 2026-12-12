@@ -232,6 +232,8 @@ class ApiClient(
     suspend fun setTag(id: String, tagId: String, on: Boolean) =
         send(if (on) "POST" else "DELETE", "/api/emails/${seg(id)}/tags/${seg(tagId)}")
 
+    suspend fun signatures(): List<Signature> = get<List<Signature>?>("/api/signatures").orEmpty()
+
     suspend fun contacts(): List<Contact> = get<List<Contact>?>("/api/contacts").orEmpty()
 
     suspend fun createContact(input: ContactInput): Contact = sendJson("POST", "/api/contacts", input)

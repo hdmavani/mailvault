@@ -143,6 +143,15 @@ export interface Contact {
   updated_at: string;
 }
 
+// Your signature for one address you send from; only you see it
+export interface Signature {
+  address: string;
+  html: string; // as the editor wrote it; sanitized again where it's shown
+  text: string;
+  updated_at: string;
+}
+export const SIGNATURE_MAX_BYTES = 10_000;
+
 export type ContactInput = Pick<Contact, "name" | "email" | "note">;
 export const CONTACT_NAME_MAX = 100;
 export const CONTACT_NOTE_MAX = 500;
@@ -506,6 +515,14 @@ export const MailServiceAPI = {
   createContact: (input: ContactInput) => json<Contact>("/api/contacts", { method: "POST", json: input }),
   updateContact: (id: string, input: ContactInput) => json<Contact>(`/api/contacts/${id}`, { method: "PUT", json: input }),
   deleteContact: (id: string) => done(`/api/contacts/${id}`, { method: "DELETE" }),
+
+  // Signatures: one per address you send from
+  listSignatures: () => json<Signature[]>("/api/signatures"),
+  // Empty (nothing to show) removes it
+  async setSignature(address: string, html: string): Promise<Signature | null> {
+    const res = await send("/api/signatures", { method: "PUT", json: { address, html } });
+    return res.status === 204 ? null : ((await res.json()) as Signature);
+  },
 
   listTemplates: () => json<Template[]>("/api/templates"),
   createTemplate: (input: TemplateInput) => json<Template>("/api/templates", { method: "POST", json: input }),

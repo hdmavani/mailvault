@@ -24,6 +24,8 @@ final class AppSession: ObservableObject {
     @Published private(set) var inboxes: [Inbox] = []
     @Published private(set) var tags: [Tag] = []
     @Published private(set) var contacts: [Contact] = []
+    // The account's signatures, by lowercase address
+    @Published private(set) var signatures: [String: String] = [:]
     @Published private(set) var inboxUnread = 0
     // Why the app is back at sign-in, when the server ended the session
     @Published var notice: String?
@@ -73,6 +75,7 @@ final class AppSession: ObservableObject {
         inboxes = []
         tags = []
         contacts = []
+        signatures = [:]
         inboxUnread = 0
         composeRequest = nil
     }
@@ -92,12 +95,18 @@ final class AppSession: ObservableObject {
         async let tagResult = try? client.tags()
         async let contactResult = try? client.contacts()
         async let unreadResult = try? client.unreadCount()
+        // A server from before signatures answers 404: simply none
+        async let signatureResult = try? client.signatures()
         let (m, i, t, c, u) = await (meResult, inboxResult, tagResult, contactResult, unreadResult)
+        let s = await signatureResult
         guard self.client?.token == client.token else { return }
         if let m { me = m }
         if let i { inboxes = i }
         if let t { tags = t }
         if let c { contacts = c }
+        if let s {
+            signatures = Dictionary(s.map { ($0.address.lowercased(), $0.text) }, uniquingKeysWith: { first, _ in first })
+        }
         if let u { inboxUnread = u }
     }
 

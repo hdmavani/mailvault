@@ -44,6 +44,10 @@ the App Store or TestFlight, so the iOS app has no download.
   Send and Save draft. Replies quote the original and keep the thread (`in_reply_to`,
   `references`). Opening a draft continues it; sending or re-saving it moves the old copy
   to Trash, as the dashboard does.
+- **Signatures**: a new message, reply or forward gets the account's signature for the
+  From address (written in the dashboard, Settings → Signatures), as plain text after a
+  blank line and `-- `, above any quoted text. Picking another From swaps it, unless it was
+  edited. A continued draft keeps what it has. A server without signatures has none.
 
 Admin screens (accounts, domains, Cloudflare, import), agent tokens, templates, blocked
 senders and the rest of Settings stay in the web dashboard.
@@ -71,6 +75,7 @@ meant for people; the apps show them as they are. A `429` carries `Retry-After`.
 | Move | `POST /api/emails/{id}/archive`, `/restore`, `/spam`, `/promotion`, `/inbox`; `DELETE /api/emails/{id}` (to Trash); `DELETE /api/emails/{id}/permanent` (from Trash, for good) |
 | Tags | `GET /api/tags` → `[{id, name, color, created_at}]`; `POST /api/tags` `{name, color}`; `POST` / `DELETE /api/emails/{id}/tags/{tag}` |
 | Contacts | `GET /api/contacts` → `[{id, name, email, note, …}]`; `POST /api/contacts` `{name, email, note}` |
+| Signatures | `GET /api/signatures` → `[{address, html, text, updated_at}]` (the apps use `text`; 404 on servers from before signatures) |
 | Send | `POST /api/emails/send`, multipart: `from`, `to`, `cc`, `bcc`, `subject`, `body` (HTML), `in_reply_to`, `references` (a JSON array), `attachments` (files) |
 | Save draft | `POST /api/emails/draft`, the same fields without attachments |
 

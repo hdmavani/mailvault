@@ -342,6 +342,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		{"favorites", s.emailRepo.DeleteFavoritesByUser},
 		{"tags", s.tagRepo.DeleteByUser},
 		{"contacts", s.contactRepo.DeleteByUser},
+		{"signatures", s.signatureRepo.DeleteByUser},
 		{"account", s.userRepo.Delete},
 	} {
 		if err := step.run(ctx, target.ID); err != nil {

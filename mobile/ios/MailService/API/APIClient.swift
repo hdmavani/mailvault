@@ -277,6 +277,10 @@ extension APIClient {
         try await call(on ? "POST" : "DELETE", "/api/emails/\(Self.segment(id))/tags/\(Self.segment(tag))")
     }
 
+    func signatures() async throws -> [Signature] {
+        try await json([Signature]?.self, "GET", "/api/signatures") ?? []
+    }
+
     func contacts() async throws -> [Contact] {
         try await json([Contact]?.self, "GET", "/api/contacts") ?? []
     }

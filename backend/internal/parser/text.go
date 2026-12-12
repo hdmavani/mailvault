@@ -296,6 +296,10 @@ var (
 	htmlComments   = regexp.MustCompile(`(?s)<!--.*?-->`)
 	htmlBreaks     = regexp.MustCompile(`(?i)<br\s*/?>|</(p|div|tr|li|h[1-6]|blockquote|table|pre)\s*>`)
 	htmlItems      = regexp.MustCompile(`(?i)<li\b[^>]*>`)
+	// A block that opens mid-line ("Name<div>Company</div>", as editors
+	// write a new line) starts a new line, without doubling one already there
+	htmlBlockOpens = regexp.MustCompile(`(?i)<(p|div|tr|h[1-6]|blockquote|table|pre)\b[^>]*>`)
+	blockMarks     = regexp.MustCompile(`(?:\n[ \t]*)*\x00`)
 	htmlTags       = regexp.MustCompile(`(?s)<[^>]*>`)
 	spaceRuns      = regexp.MustCompile(`[ \t\x{00A0}]+`)
 	blankLines     = regexp.MustCompile(`\n\s*\n\s*\n+`)
@@ -307,7 +311,9 @@ func htmlToText(s string) string {
 	s = htmlComments.ReplaceAllString(s, "")
 	s = htmlBreaks.ReplaceAllString(s, "\n")
 	s = htmlItems.ReplaceAllString(s, "\n- ")
+	s = htmlBlockOpens.ReplaceAllString(s, "\x00")
 	s = htmlTags.ReplaceAllString(s, "")
+	s = blockMarks.ReplaceAllString(s, "\n")
 	s = html.UnescapeString(s)
 	s = spaceRuns.ReplaceAllString(s, " ")
 	lines := strings.Split(s, "\n")
@@ -315,4 +321,10 @@ func htmlToText(s string) string {
 		lines[i] = strings.TrimSpace(l)
 	}
 	return blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n")
+}
+
+// HTMLToText reduces HTML to readable plain text, as the mobile apps need
+// for a signature written in the dashboard's editor
+func HTMLToText(s string) string {
+	return strings.TrimSpace(htmlToText(s))
 }

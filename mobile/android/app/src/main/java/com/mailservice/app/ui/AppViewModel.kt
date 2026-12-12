@@ -77,14 +77,26 @@ class ReaderState(email: Email) {
     var busy by mutableStateOf(false)
 }
 
-class ComposeState(val draft: ComposeDraft, from: String) {
+// The signature as it goes at the end of the body: "-- " on its own line
+private fun signatureBlock(text: String?): String =
+    if (text.isNullOrBlank()) "" else "\n\n-- \n" + text.trim()
+
+class ComposeState(
+    val draft: ComposeDraft,
+    from: String,
+    // The account's signature for an address; a saved draft keeps its own
+    private val signatureFor: (String) -> String? = { null },
+) {
     var from by mutableStateOf(from)
+        private set
+    private var signature: String? = if (draft.replacesDraftId == null) signatureFor(from) else null
     var to by mutableStateOf(draft.to)
     var cc by mutableStateOf(draft.cc)
     var bcc by mutableStateOf(draft.bcc)
     var showCcBcc by mutableStateOf(draft.cc.isNotBlank() || draft.bcc.isNotBlank())
     var subject by mutableStateOf(draft.subject)
-    var body by mutableStateOf(draft.body)
+    var body by mutableStateOf(draft.body + signatureBlock(signature))
+    private val startBody = body
     var includeQuote by mutableStateOf(true)
     var replaces: String? = draft.replacesDraftId // the saved draft this one supersedes
     val files = mutableStateListOf<OutgoingFile>()
@@ -94,7 +106,17 @@ class ComposeState(val draft: ComposeDraft, from: String) {
 
     val changed: Boolean
         get() = to != draft.to || cc != draft.cc || bcc != draft.bcc || subject != draft.subject ||
-            body != draft.body || files.isNotEmpty() && draft.forwarded == null
+            body != startBody || files.isNotEmpty() && draft.forwarded == null
+
+    /** Sends from another address, swapping in its signature unless the old one was edited */
+    fun pickFrom(address: String) {
+        val old = signatureBlock(signature)
+        if (draft.replacesDraftId == null && (old.isEmpty() || body.endsWith(old))) {
+            signature = signatureFor(address)
+            body = body.removeSuffix(old) + signatureBlock(signature)
+        }
+        from = address
+    }
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -118,6 +140,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var contacts by mutableStateOf<List<Contact>>(emptyList())
         private set
+    // The account's signatures, by lowercase address
+    private var signatures: Map<String, String> = emptyMap()
     var inboxUnread by mutableIntStateOf(0)
         private set
 
@@ -237,6 +261,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         inboxes = emptyList()
         tags = emptyList()
         contacts = emptyList()
+        signatures = emptyMap()
         inboxUnread = 0
         emails.clear()
         total = 0
@@ -268,6 +293,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             attempt { me = it.me() }
             attempt { tags = it.tags() }
             attempt { contacts = it.contacts() }
+            // Quietly: a server from before signatures has none to offer
+            try {
+                signatures = api?.signatures().orEmpty().associate { it.address.lowercase() to it.text }
+            } catch (_: ApiException) {
+            } catch (_: IOException) {
+            }
             refreshCounts()
         }
     }
@@ -585,7 +616,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ?: me?.mailboxes?.firstOrNull()?.address?.lowercase()
             ?: choices.firstOrNull()
             .orEmpty()
-        val state = ComposeState(draft, from)
+        val state = ComposeState(draft, from) { signatures[it.lowercase()] }
         compose = state
         stack = stack + Screen.Compose(draft)
         draft.forwarded?.let { fwd ->
