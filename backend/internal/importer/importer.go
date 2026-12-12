@@ -136,6 +136,7 @@ func (im *Importer) Import(ctx context.Context, t Target, raw io.Reader, receive
 		Sender:     headers.From,
 		Recipients: headers.To,
 		Subject:    headers.Subject,
+		References: headers.References,
 		FilePath:   stored.FilePath,
 		SizeBytes:  stored.Size,
 		Flags:      []string{},

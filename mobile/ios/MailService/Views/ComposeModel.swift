@@ -12,7 +12,11 @@ struct ComposeAttachment: Identifiable {
 // continued. The body is plain text and goes out as HTML.
 @MainActor
 final class ComposeModel: ObservableObject {
-    @Published var from = ""
+    @Published var from = "" {
+        didSet {
+            if signing && from != oldValue { applySignature(for: from) }
+        }
+    }
     @Published var to = ""
     @Published var cc = ""
     @Published var bcc = ""
@@ -36,6 +40,45 @@ final class ComposeModel: ObservableObject {
     // What the fields held when Compose opened, to tell whether anything
     // was written
     private var startingText = ""
+
+    // The signature for the From address goes above any quoted text, and
+    // is swapped when From changes, unless it was edited. A continued draft
+    // keeps its own text.
+    private var signatureFor: (String) -> String? = { _ in nil }
+    private var signature: String?
+    private var quote = "" // the reply or forward text it goes above
+    private var signing = false
+
+    static func signatureBlock(_ text: String?) -> String {
+        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "" : "\n\n-- \n" + trimmed
+    }
+
+    func applySignature(for address: String) {
+        guard draftID == nil else { return }
+        let next = signatureFor(address.lowercased())
+        let old = Self.signatureBlock(signature)
+        let new = Self.signatureBlock(next)
+        if !old.isEmpty {
+            guard let range = body.range(of: old) else { return } // edited: leave it
+            body.replaceSubrange(range, with: new)
+        } else if !new.isEmpty {
+            if !quote.isEmpty, let range = body.range(of: quote) {
+                body.insert(contentsOf: new, at: range.lowerBound)
+            } else {
+                body += new
+            }
+        }
+        signature = next
+    }
+
+    private func startSigning(_ session: AppSession) {
+        let signatures = session.signatures
+        signatureFor = { signatures[$0] }
+        quote = body
+        applySignature(for: from)
+        signing = true
+    }
 
     static let maxAttachmentBytes = 25 << 20
 
@@ -73,6 +116,7 @@ final class ComposeModel: ObservableObject {
             subject = Quote.forwardSubject(content.subject ?? email.subject)
             body = Quote.forwardBody(content, date: email.date)
             from = replyFrom(email, content, addresses) ?? from
+            startSigning(session)
             startingText = snapshot
             await attachOriginal(email, content, session: session)
             return
@@ -100,6 +144,7 @@ final class ComposeModel: ObservableObject {
             }
             loading = false
         }
+        startSigning(session)
         startingText = snapshot
     }
 

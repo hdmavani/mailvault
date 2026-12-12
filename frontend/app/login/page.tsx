@@ -51,7 +51,12 @@ function LoginForm() {
     const [badCredentials, setBadCredentials] = useState(false)
     const [lockedUntil, setLockedUntil] = useState<number | null>(null)
     const [loading, setLoading] = useState(false)
+    // Two-step sign-in: the password was right and the account wants a code
+    const [needCode, setNeedCode] = useState(false)
+    const [code, setCode] = useState('')
+    const [recovery, setRecovery] = useState(false)
     const passwordRef = useRef<HTMLInputElement>(null)
+    const codeRef = useRef<HTMLInputElement>(null)
     const router = useRouter()
     const sessionEnded = useSearchParams().get('session') === 'expired'
 
@@ -87,11 +92,21 @@ function LoginForm() {
 
         try {
             // maild sets the HttpOnly session cookie
-            await MailServiceAPI.login(username.trim(), password)
+            await MailServiceAPI.login(username.trim(), password, needCode ? code.trim() : undefined)
             router.push('/')
         } catch (err) {
             setLoading(false)
-            if (err instanceof ApiError && err.status === 429) {
+            if (err instanceof ApiError && err.status === 401 && err.twoFactor) {
+                if (needCode) {
+                    setError(recovery
+                        ? "That recovery code didn't work. Each one works only once."
+                        : "That code didn't work. Use the newest code in your authenticator app.")
+                    requestAnimationFrame(() => codeRef.current?.select())
+                } else {
+                    setNeedCode(true)
+                    requestAnimationFrame(() => codeRef.current?.focus())
+                }
+            } else if (err instanceof ApiError && err.status === 429) {
                 const wait = err.retryAfter ?? 60
                 setLockedUntil(Date.now() + wait * 1000)
                 setError(`Too many failed sign-in attempts. You can try again in ${roughWait(wait)}.`)
@@ -111,6 +126,87 @@ function LoginForm() {
     }
 
     const describedBy = error ? ERROR_ID : undefined
+
+    // Back to the password, for another account or a mistyped name
+    const startOver = () => {
+        setNeedCode(false)
+        setCode('')
+        setRecovery(false)
+        setError('')
+        setPassword('')
+        requestAnimationFrame(() => passwordRef.current?.focus())
+    }
+
+    if (needCode) {
+        return (
+            <form onSubmit={handleSubmit} className="space-y-5" aria-busy={loading}>
+                {error && (
+                    <div id={ERROR_ID}>
+                        <FormMessage>{error}</FormMessage>
+                    </div>
+                )}
+                <p className="text-[13px] leading-5 text-muted-foreground">
+                    {recovery
+                        ? 'Enter one of the recovery codes you saved when you turned on two-step sign-in.'
+                        : 'Open your authenticator app and enter the code it shows for this server.'}
+                </p>
+                <Field label={recovery ? 'Recovery code' : 'Code'} htmlFor="code">
+                    <Input
+                        ref={codeRef}
+                        id="code"
+                        name="code"
+                        value={code}
+                        onChange={(e) => setCode(e.target.value)}
+                        autoComplete="one-time-code"
+                        inputMode={recovery ? 'text' : 'numeric'}
+                        pattern={recovery ? undefined : '[0-9 ]*'}
+                        maxLength={recovery ? 20 : 7}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        autoFocus
+                        required
+                        aria-invalid={Boolean(error) || undefined}
+                        aria-describedby={describedBy}
+                        className={cn('h-10 px-3 text-sm tracking-widest', recovery ? 'font-mono' : 'tabular-nums', invalidField)}
+                    />
+                </Field>
+                <Button type="submit" size="lg" className="h-10 w-full" disabled={loading || locked}>
+                    {loading ? (
+                        <>
+                            <Loader2 className="animate-spin" aria-hidden />
+                            Checking…
+                        </>
+                    ) : locked ? (
+                        <span aria-hidden>Try again in {clock(waitLeft)}</span>
+                    ) : (
+                        'Sign in'
+                    )}
+                </Button>
+                <div className="flex items-center justify-between text-[13px]">
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setRecovery((r) => !r)
+                            setCode('')
+                            setError('')
+                            requestAnimationFrame(() => codeRef.current?.focus())
+                        }}
+                        className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                        {recovery ? 'Use the authenticator app' : 'Use a recovery code'}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={startOver}
+                        className="text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                        Start over
+                    </button>
+                </div>
+            </form>
+        )
+    }
 
     return (
         <form onSubmit={handleSubmit} className="space-y-5" aria-busy={loading}>

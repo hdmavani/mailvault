@@ -70,7 +70,15 @@ func reserve(limits []limit) time.Duration {
 type LoginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// From the authenticator app, or a recovery code, for accounts with
+	// two-step sign-in. Sent again with the password: there is no
+	// half-signed-in state to keep.
+	Code string `json:"code,omitempty"`
 }
+
+// TwoFactorHeader on a 401 from /api/login says the password was right and
+// a code from the authenticator app is needed (or the one sent was wrong)
+const TwoFactorHeader = "X-Two-Factor"
 
 type LoginResponse struct {
 	Token string     `json:"token"`
@@ -100,16 +108,27 @@ func (h *Handler) HandleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, u, err := h.service.Login(r.Context(), req.Username, req.Password)
-	failed := errors.Is(err, ErrInvalidCredentials)
+	token, u, err := h.service.Login(r.Context(), req.Username, req.Password, req.Code)
+	// A wrong code counts as a failed sign-in too; being asked for one doesn't
+	failed := errors.Is(err, ErrInvalidCredentials) || errors.Is(err, ErrInvalidCode)
 	for _, l := range limits {
 		l.limiter.Done(l.key, failed)
 	}
 
 	if err != nil {
+		var tooMany *TooManyAttemptsError
 		switch {
-		case failed:
+		case errors.Is(err, ErrInvalidCredentials):
 			http.Error(w, "Invalid username or password", http.StatusUnauthorized)
+		case errors.Is(err, ErrCodeRequired):
+			w.Header().Set(TwoFactorHeader, "required")
+			http.Error(w, "Enter the code from your authenticator app", http.StatusUnauthorized)
+		case errors.Is(err, ErrInvalidCode):
+			w.Header().Set(TwoFactorHeader, "required")
+			http.Error(w, "That code didn't work. Check it and try again.", http.StatusUnauthorized)
+		case errors.As(err, &tooMany):
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(tooMany.RetryAfter.Seconds()))))
+			http.Error(w, "Too many wrong codes. Try again later.", http.StatusTooManyRequests)
 		case errors.Is(err, ErrAccountSuspended):
 			http.Error(w, "This account is suspended. Contact your administrator.", http.StatusForbidden)
 		default:

@@ -24,6 +24,7 @@ import (
 	"github.com/hdmavani/mailvault/internal/parser"
 	"github.com/hdmavani/mailvault/internal/security"
 	"github.com/hdmavani/mailvault/internal/settings"
+	"github.com/hdmavani/mailvault/internal/signature"
 	"github.com/hdmavani/mailvault/internal/tag"
 	"github.com/hdmavani/mailvault/internal/templates"
 	"github.com/hdmavani/mailvault/internal/user"
@@ -32,26 +33,27 @@ import (
 
 // Server encapsulates the HTTP server and its dependencies
 type Server struct {
-	config       *config.Config
-	logger       *logger.Logger
-	emailRepo    *email.Repository
-	userRepo     *user.Repository
-	domainRepo   *domain.Repository
-	settingsRepo *settings.Repository
-	mailboxRepo  *mailbox.Repository
-	templateRepo *templates.Repository
-	tagRepo      *tag.Repository // each account's tags and the mail they are on
-	contactRepo  *contact.Repository
-	filter       *filter.Filter // files arriving mail under Spam or Promotions
-	tokenRepo    *apitoken.Repository
-	cfTokens     *cftoken.Store // saved Cloudflare tokens, encrypted
-	authService  *auth.Service
-	mailStore    *mailstore.Store
-	cfIPChecker  *security.CloudflareIPChecker
-	hmacVerifier *security.HMACVerifier
-	web          http.Handler       // the dashboard; every path no route claims
-	android      *mobileapp.Android // the Android app offered for download, if built in
-	httpServer   *http.Server
+	config        *config.Config
+	logger        *logger.Logger
+	emailRepo     *email.Repository
+	userRepo      *user.Repository
+	domainRepo    *domain.Repository
+	settingsRepo  *settings.Repository
+	mailboxRepo   *mailbox.Repository
+	templateRepo  *templates.Repository
+	tagRepo       *tag.Repository // each account's tags and the mail they are on
+	contactRepo   *contact.Repository
+	signatureRepo *signature.Repository
+	filter        *filter.Filter // files arriving mail under Spam or Promotions
+	tokenRepo     *apitoken.Repository
+	cfTokens      *cftoken.Store // saved Cloudflare tokens, encrypted
+	authService   *auth.Service
+	mailStore     *mailstore.Store
+	cfIPChecker   *security.CloudflareIPChecker
+	hmacVerifier  *security.HMACVerifier
+	web           http.Handler       // the dashboard; every path no route claims
+	android       *mobileapp.Android // the Android app offered for download, if built in
+	httpServer    *http.Server
 
 	// Messages each agent token may send per window (see limitAgentSends)
 	agentSends *security.AttemptLimiter
@@ -72,6 +74,7 @@ func New(
 	templateRepo *templates.Repository,
 	tagRepo *tag.Repository,
 	contactRepo *contact.Repository,
+	signatureRepo *signature.Repository,
 	blocklist *filter.Blocklist,
 	tokenRepo *apitoken.Repository,
 	cfTokens *cftoken.Store,
@@ -82,26 +85,27 @@ func New(
 	web http.Handler,
 ) *Server {
 	return &Server{
-		config:       cfg,
-		logger:       log,
-		emailRepo:    emailRepo,
-		userRepo:     userRepo,
-		domainRepo:   domainRepo,
-		settingsRepo: settingsRepo,
-		mailboxRepo:  mailboxRepo,
-		templateRepo: templateRepo,
-		tagRepo:      tagRepo,
-		contactRepo:  contactRepo,
-		filter:       &filter.Filter{Blocks: blocklist},
-		tokenRepo:    tokenRepo,
-		cfTokens:     cfTokens,
-		authService:  authService,
-		mailStore:    mailStore,
-		cfIPChecker:  cfIPChecker,
-		hmacVerifier: hmacVerifier,
-		agentSends:   security.NewAttemptLimiter(maxAgentSends, agentSendWindow),
-		web:          web,
-		newResend:    importer.NewResend,
+		config:        cfg,
+		logger:        log,
+		emailRepo:     emailRepo,
+		userRepo:      userRepo,
+		domainRepo:    domainRepo,
+		settingsRepo:  settingsRepo,
+		mailboxRepo:   mailboxRepo,
+		templateRepo:  templateRepo,
+		tagRepo:       tagRepo,
+		contactRepo:   contactRepo,
+		signatureRepo: signatureRepo,
+		filter:        &filter.Filter{Blocks: blocklist},
+		tokenRepo:     tokenRepo,
+		cfTokens:      cfTokens,
+		authService:   authService,
+		mailStore:     mailStore,
+		cfIPChecker:   cfIPChecker,
+		hmacVerifier:  hmacVerifier,
+		agentSends:    security.NewAttemptLimiter(maxAgentSends, agentSendWindow),
+		web:           web,
+		newResend:     importer.NewResend,
 	}
 }
 
@@ -182,6 +186,7 @@ func (s *Server) Routes() http.Handler {
 			// A message decoded for the mobile apps, and its attachments
 			r.Get("/api/emails/{id}/content", s.handleGetEmailContent)
 			r.Get("/api/emails/{id}/attachments/{index}", s.handleGetAttachment)
+			r.Get("/api/emails/{id}/thread", s.handleGetThread)
 			// Domains the account can use (all of them, for admins)
 			r.Get("/api/domains", s.handleListDomains)
 			// The account's own tags
@@ -227,6 +232,13 @@ func (s *Server) Routes() http.Handler {
 			r.Patch("/api/me", s.handleUpdateMe)
 			r.Post("/api/user/password", s.handleUpdatePassword)
 
+			// Two-step sign-in with an authenticator app
+			r.Get("/api/me/two-factor", s.handleTwoFactorStatus)
+			r.Post("/api/me/two-factor/setup", s.handleTwoFactorSetup)
+			r.Post("/api/me/two-factor/enable", s.handleTwoFactorEnable)
+			r.Post("/api/me/two-factor/disable", s.handleTwoFactorDisable)
+			r.Post("/api/me/two-factor/recovery-codes", s.handleTwoFactorRecoveryCodes)
+
 			r.Delete("/api/emails/{id}/permanent", s.handleDeletePermanently)
 
 			// Agent access tokens of the signed-in account
@@ -247,6 +259,9 @@ func (s *Server) Routes() http.Handler {
 			r.Post("/api/contacts", s.handleCreateContact)
 			r.Put("/api/contacts/{id}", s.handleUpdateContact)
 			r.Delete("/api/contacts/{id}", s.handleDeleteContact)
+			// The account's signatures, one per address it sends as
+			r.Get("/api/signatures", s.handleListSignatures)
+			r.Put("/api/signatures", s.handleSetSignature)
 
 			// Message templates
 			r.Get("/api/templates", s.handleListTemplates)
@@ -281,6 +296,7 @@ func (s *Server) Routes() http.Handler {
 				r.Post("/api/admin/users", s.handleAdminCreateUser)
 				r.Patch("/api/admin/users/{id}", s.handleAdminUpdateUser)
 				r.Post("/api/admin/users/{id}/password", s.handleAdminResetPassword)
+				r.Delete("/api/admin/users/{id}/two-factor", s.handleAdminDisableTwoFactor)
 				r.Delete("/api/admin/users/{id}", s.handleAdminDeleteUser)
 
 				// Inboxes, held by an account or by no one (admins manage those)

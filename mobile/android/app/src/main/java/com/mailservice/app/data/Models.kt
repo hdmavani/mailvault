@@ -114,6 +114,11 @@ data class Contact(
     val note: String = "",
 )
 
+// The account's signature for one address it sends from (written in the
+// dashboard; text is the server's plain-text version of it)
+@Serializable
+data class Signature(val address: String, val text: String = "")
+
 @Serializable
 data class ContactInput(val name: String, val email: String, val note: String = "")
 
@@ -121,7 +126,7 @@ data class ContactInput(val name: String, val email: String, val note: String = 
 data class SavedDraft(val id: String = "")
 
 @Serializable
-data class LoginRequest(val username: String, val password: String)
+data class LoginRequest(val username: String, val password: String, val code: String? = null)
 
 // The colors a tag can have, in the dashboard's order
 val TAG_COLORS = listOf("gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")

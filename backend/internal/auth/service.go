@@ -39,9 +39,13 @@ const (
 // password confirmations; RetryAfter says when the next one is allowed
 type TooManyAttemptsError struct {
 	RetryAfter time.Duration
+	Codes      bool // two-step codes ran out, not passwords
 }
 
 func (e *TooManyAttemptsError) Error() string {
+	if e.Codes {
+		return "too many wrong two-step codes"
+	}
 	return "too many failed password attempts"
 }
 
@@ -59,6 +63,9 @@ type Service struct {
 	// account and client address, and per account
 	passwordByPair *security.AttemptLimiter
 	passwordByUser *security.AttemptLimiter
+
+	// Wrong two-step codes, per account (see maxCodeFailures)
+	codeFailures *security.AttemptLimiter
 
 	// dummyHash is compared against when a username doesn't exist, so the
 	// response time doesn't reveal which usernames are registered.
@@ -78,6 +85,7 @@ func NewService(userRepo *user.Repository, tokens *apitoken.Repository, cfg *con
 
 		passwordByPair: security.NewAttemptLimiter(maxPasswordFailuresByPair, passwordCheckWindow),
 		passwordByUser: security.NewAttemptLimiter(maxPasswordFailuresByUser, passwordCheckWindow),
+		codeFailures:   security.NewAttemptLimiter(maxCodeFailures, codeWindow),
 	}
 }
 
@@ -125,8 +133,10 @@ func HashPassword(password string) (string, error) {
 	return string(hash), nil
 }
 
-// Login verifies credentials and returns a JWT along with the signed-in user
-func (s *Service) Login(ctx context.Context, username, password string) (string, *user.User, error) {
+// Login verifies credentials and returns a JWT along with the signed-in user.
+// An account with two-step sign-in needs code too: without one it gets
+// ErrCodeRequired, with a wrong one ErrInvalidCode.
+func (s *Service) Login(ctx context.Context, username, password, code string) (string, *user.User, error) {
 	// fetching user
 	u, err := s.userRepo.GetByUsername(ctx, user.NormalizeUsername(username))
 	if err != nil {
@@ -145,6 +155,10 @@ func (s *Service) Login(ctx context.Context, username, password string) (string,
 	// Checked after the password so suspension isn't revealed to guessers
 	if !u.IsActive() {
 		return "", nil, ErrAccountSuspended
+	}
+
+	if err := s.checkSecondFactor(ctx, u, code); err != nil {
+		return "", nil, err
 	}
 
 	// Generate JWT

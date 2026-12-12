@@ -6,7 +6,7 @@ import { Check, ChevronDown, ChevronUp, Loader2, Maximize2, Minus, Paperclip, Se
 
 import { useAuth } from "@/lib/context/AuthContext";
 import { useDomain } from "@/lib/context/DomainContext";
-import { MailServiceAPI, canSend, notifyMailChanged, type Template } from "@/lib/api";
+import { MailServiceAPI, canSend, notifyMailChanged, type Signature, type Template } from "@/lib/api";
 import { errorMessage, formatBytes } from "@/lib/format";
 import { editorHtml, sanitizeEmailFragment } from "@/lib/sanitize";
 import { cn } from "@/lib/utils";
@@ -71,6 +71,40 @@ function readableError(err: unknown): string {
     return message.replace(/^Failed to send email:\s*/i, "");
 }
 
+// The block a signature goes in, so changing From can swap it
+const SIGNATURE_CLASS = "mv-signature";
+
+function signatureBlock(sig: Signature): HTMLElement {
+    const block = document.createElement("div");
+    block.className = SIGNATURE_CLASS;
+    // A blank line, then "-- " on its own line: the usual signature separator
+    block.innerHTML = `<br>-- <br>${sanitizeEmailFragment(sig.html)}`;
+    return block;
+}
+
+// Puts the signature for the From address in the body: in place of the one
+// there, else above a reply's quote, else at the end. null removes it.
+function applySignature(editor: HTMLElement, sig: Signature | null) {
+    const current = editor.querySelector(`.${SIGNATURE_CLASS}`);
+    if (!sig) {
+        current?.remove();
+        return;
+    }
+    const block = signatureBlock(sig);
+    if (current) {
+        current.replaceWith(block);
+        return;
+    }
+    const quote = editor.querySelector(":scope > .gmail_quote");
+    if (quote) {
+        // Above the blank line the quote starts with, so one stays between them
+        const gap = quote.previousElementSibling;
+        (gap?.tagName === "BR" ? gap : quote).before(block);
+    } else {
+        editor.appendChild(block);
+    }
+}
+
 const recipientCount = (field: string) => field.split(",").filter((part) => part.trim()).length;
 
 const fieldClass = "w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground/70";
@@ -105,6 +139,9 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext, star
     const [isSavingDraft, setIsSavingDraft] = useState(false);
     const [draftSaved, setDraftSaved] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // Your signatures by address; null until loaded
+    const [signatures, setSignatures] = useState<Map<string, Signature> | null>(null);
+    const signedAs = useRef<string | null>(null); // the address whose signature is in the body
 
     // Every hosted domain can mail colleagues on this server; only domains
     // with an SMTP relay can also reach outside addresses. Sending ones first.
@@ -139,6 +176,14 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext, star
         setAttachments([]);
         setShowAdvanced(false);
         setDraftSaved(false);
+        // A saved draft already has its signature, as its writer left it
+        setSignatures(null);
+        signedAs.current = null;
+        if (!draftContext) {
+            MailServiceAPI.listSignatures()
+                .then((list) => setSignatures(new Map(list.map((sig) => [sig.address.toLowerCase(), sig]))))
+                .catch(() => {}); // Without them the message is simply unsigned
+        }
         if (isAdmin) {
             MailServiceAPI.listInboxes()
                 .then((list) => setKnownInboxes(list.map((b) => b.address.toLowerCase())))
@@ -192,6 +237,20 @@ export function ComposeModal({ isOpen, onClose, replyContext, draftContext, star
         if (editorRef.current) editorRef.current.innerHTML = html;
         caretRef.current = null;
     }, [isOpen, replyContext, draftContext, startTo]);
+
+    // The signature follows the From address: added once signatures load,
+    // swapped (or removed) when From changes to another address
+    const signatureAddress = isAdmin
+        ? fromMailbox.trim()
+            ? typedAddress
+            : ""
+        : myAddress.toLowerCase();
+    useEffect(() => {
+        if (!isOpen || !signatures || !editorRef.current) return;
+        if (signedAs.current === signatureAddress) return;
+        signedAs.current = signatureAddress;
+        applySignature(editorRef.current, signatures.get(signatureAddress) ?? null);
+    }, [isOpen, signatures, signatureAddress]);
 
     // Remember where the caret was in the body. Opening a toolbar menu moves
     // focus away, and an inserted template should land where it was.

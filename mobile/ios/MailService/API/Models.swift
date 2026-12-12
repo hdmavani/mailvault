@@ -134,6 +134,13 @@ struct Contact: Codable, Hashable, Identifiable, Sendable {
     let note: String?
 }
 
+// The account's signature for one address it sends from (written in the
+// dashboard; text is the server's plain-text version of it)
+struct Signature: Codable, Sendable {
+    let address: String
+    let text: String
+}
+
 struct SavedDraft: Codable, Sendable {
     let id: String
 }

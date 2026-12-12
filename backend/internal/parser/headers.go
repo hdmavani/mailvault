@@ -17,6 +17,9 @@ type Headers struct {
 	To        []string // Combined To and Cc
 	Subject   string
 	Date      time.Time
+	// Message-IDs from In-Reply-To and References, each as "<id>": the
+	// messages this one answers (see email.Repository.AssignThread)
+	References []string
 	// Every header field, for filing the message (internal/filter)
 	Header mail.Header
 }
@@ -41,6 +44,7 @@ func ParseHeaders(emlPath string) (*Headers, error) {
 
 	// Extract Message-ID
 	headers.MessageID = msg.Header.Get("Message-ID")
+	headers.References = References(msg.Header)
 
 	// Extract From
 	headers.From = DecodeHeader(msg.Header.Get("From"))
@@ -113,4 +117,55 @@ func DecodeHeader(s string) string {
 		return s
 	}
 	return decoded
+}
+
+// References lists the Message-IDs a message refers to, from In-Reply-To and
+// References, each once and as "<id>"
+func References(h mail.Header) []string {
+	return MessageIDs(h.Get("In-Reply-To") + " " + h.Get("References"))
+}
+
+// MessageIDs finds the "<id>" tokens in s (a header value, or several),
+// each once, in order. A bare value without angle brackets counts as one ID.
+func MessageIDs(s string) []string {
+	var ids []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || len(id) > 998 || strings.ContainsAny(id, " \t\r\n<>") {
+			return
+		}
+		id = "<" + id + ">"
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	rest := s
+	found := false
+	for {
+		start := strings.IndexByte(rest, '<')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(rest[start:], '>')
+		if end < 0 {
+			break
+		}
+		add(rest[start+1 : start+end])
+		found = true
+		rest = rest[start+end+1:]
+	}
+	if !found {
+		add(s)
+	}
+	return ids
+}
+
+// NormalizeMessageID is id as "<id>", or "" when it isn't one
+func NormalizeMessageID(id string) string {
+	if ids := MessageIDs(id); len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
 }

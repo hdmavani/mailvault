@@ -42,12 +42,15 @@ type User struct {
 	PasswordHash string `json:"-"` // Never expose password hash
 	// TokenVersion is embedded in login tokens and bumped on every password
 	// change, which invalidates all tokens issued before it
-	TokenVersion int        `json:"-"`
-	Role         string     `json:"role"`
-	Status       string     `json:"status"`
-	LastLoginAt  *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	TokenVersion int    `json:"-"`
+	Role         string `json:"role"`
+	Status       string `json:"status"`
+	// TwoFactor: sign-in also asks for a code from an authenticator app.
+	// The secret itself is never loaded into User (see TOTPSecret).
+	TwoFactor   bool       `json:"two_factor"`
+	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
 // IsAdmin reports whether the user can manage other accounts.

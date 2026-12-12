@@ -19,7 +19,8 @@ var (
 
 // Repository handles database operations for users
 type Repository struct {
-	db *db.DB
+	db     *db.DB
+	sealer Sealer // encrypts authenticator secrets at rest when set (SetSealer)
 }
 
 // NewRepository creates a new user repository
@@ -27,7 +28,7 @@ func NewRepository(db *db.DB) *Repository {
 	return &Repository{db: db}
 }
 
-const userColumns = `id, username, email, password_hash, token_version, role, status, last_login_at, created_at, updated_at`
+const userColumns = `id, username, email, password_hash, token_version, role, status, totp_secret <> '', last_login_at, created_at, updated_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -44,6 +45,7 @@ func scanUser(row rowScanner) (*User, error) {
 		&u.TokenVersion,
 		&u.Role,
 		&u.Status,
+		&u.TwoFactor,
 		&lastLogin,
 		&u.CreatedAt,
 		&u.UpdatedAt,
@@ -178,6 +180,9 @@ func (r *Repository) TouchLastLogin(ctx context.Context, userID string) error {
 
 // Delete removes a user account
 func (r *Repository) Delete(ctx context.Context, userID string) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM recovery_codes WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("failed to delete recovery codes: %w", err)
+	}
 	res, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID)
 	if err != nil {
 		return fmt.Errorf("failed to delete user: %w", err)

@@ -15,7 +15,14 @@ import java.util.UUID
 
 // An error maild answered with. Its message is the plain text maild sent,
 // which is written for people.
-class ApiException(val status: Int, message: String, val retryAfter: Int? = null) : IOException(message)
+// twoFactor: sign-in needs a code from the authenticator app (or the one
+// sent was wrong); the server says so with X-Two-Factor
+class ApiException(
+    val status: Int,
+    message: String,
+    val retryAfter: Int? = null,
+    val twoFactor: Boolean = false,
+) : IOException(message)
 
 // The server address as typed, checked and normalized: https, or http only
 // for a maild on this machine or the emulator's host
@@ -106,7 +113,8 @@ class ApiClient(
                     .take(500)
                 val retryAfter = conn.getHeaderField("Retry-After")?.toIntOrNull()
                 if (status == 401 && token != null) onUnauthorized()
-                throw ApiException(status, message.ifEmpty { defaultMessage(status) }, retryAfter)
+                val twoFactor = conn.getHeaderField("X-Two-Factor") == "required"
+                throw ApiException(status, message.ifEmpty { defaultMessage(status) }, retryAfter, twoFactor)
             }
             conn.inputStream.use(read)
         } finally {
@@ -153,8 +161,10 @@ class ApiClient(
 
     // --- Session ---
 
-    suspend fun login(username: String, password: String): LoginResponse =
-        sendJson("POST", "/api/login", LoginRequest(username, password))
+    // code: from the authenticator app, or a recovery code, for accounts with
+    // two-step sign-in; sent again together with the password
+    suspend fun login(username: String, password: String, code: String? = null): LoginResponse =
+        sendJson("POST", "/api/login", LoginRequest(username, password, code?.takeIf { it.isNotBlank() }))
 
     suspend fun logout() = send("POST", "/api/logout")
 
@@ -221,6 +231,8 @@ class ApiClient(
 
     suspend fun setTag(id: String, tagId: String, on: Boolean) =
         send(if (on) "POST" else "DELETE", "/api/emails/${seg(id)}/tags/${seg(tagId)}")
+
+    suspend fun signatures(): List<Signature> = get<List<Signature>?>("/api/signatures").orEmpty()
 
     suspend fun contacts(): List<Contact> = get<List<Contact>?>("/api/contacts").orEmpty()
 

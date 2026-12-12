@@ -104,6 +104,11 @@ func (r *Repository) Insert(ctx context.Context, email *Email) error {
 		return fmt.Errorf("failed to insert email: %w", err)
 	}
 
+	// The message is stored either way; one whose thread can't be set now
+	// keeps '' and is threaded at the next start (BackfillThreads)
+	if email.ThreadID == "" {
+		_ = r.AssignThread(ctx, email.ID, email.MessageID, email.References)
+	}
 	return nil
 }
 
@@ -152,7 +157,7 @@ func (r *Repository) get(ctx context.Context, id, viewerID string) (*Email, erro
 	var receivedAtStr, createdAtStr string
 	err := r.db.QueryRowContext(ctx, `
 		SELECT e.id, e.owner_id, e.domain, e.mailbox, e.message_id, COALESCE(e.upstream_message_id, ''), e.sender, e.recipients,
-		       e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at,
+		       e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at, e.thread_id,
 		       `+viewerMarks+`
 		FROM emails e
 		WHERE e.id = ?
@@ -171,6 +176,7 @@ func (r *Repository) get(ctx context.Context, id, viewerID string) (*Email, erro
 		&email.SizeBytes,
 		&flagsJSON,
 		&createdAtStr,
+		&email.ThreadID,
 		&favorite,
 		&tagIDs,
 	)
@@ -321,32 +327,58 @@ func scope(filters Filters) (from string, args []interface{}, ok bool) {
 	return from + " WHERE " + strings.Join(where, " AND "), args, true
 }
 
+// listColumns selects what listings return, ending with the viewer's marks
+// (viewerMarks takes the viewer's ID twice, first among the arguments)
+const listColumns = `SELECT e.id, e.owner_id, e.domain, e.mailbox, e.message_id, e.sender, e.recipients,
+	                 e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at, e.thread_id,
+	                 ` + viewerMarks
+
+// conversation names a message's thread, or the message itself before it has one
+const conversation = `CASE WHEN e.thread_id = '' THEN e.id ELSE e.thread_id END`
+
 // List retrieves emails with pagination and filters
 func (r *Repository) List(ctx context.Context, filters Filters, limit, offset int) ([]*Email, int, error) {
 	from, args, ok := scope(filters)
 	if !ok {
 		return []*Email{}, 0, nil
 	}
-
-	query := `SELECT e.id, e.owner_id, e.domain, e.mailbox, e.message_id, e.sender, e.recipients,
-	                 e.subject, e.received_at, e.file_path, e.size_bytes, e.flags, e.created_at,
-	                 ` + viewerMarks + from
-	countQuery := "SELECT COUNT(*)" + from
-	countArgs := append([]interface{}{}, args...)
-
-	// Order by received_at DESC
-	query += " ORDER BY e.received_at DESC LIMIT ? OFFSET ?"
 	viewerID := filters.Viewer.UserID
-	args = append(append([]interface{}{viewerID, viewerID}, args...), limit, offset)
 
-	// Execute query
-	rows, err := r.db.QueryContext(ctx, query, args...)
+	rest := from + " ORDER BY e.received_at DESC LIMIT ? OFFSET ?"
+	countQuery := "SELECT COUNT(*)" + from
+	if filters.Threads {
+		// The newest message of each conversation in the listing
+		newest := `SELECT id FROM (SELECT e.id, ROW_NUMBER() OVER (PARTITION BY ` + conversation +
+			` ORDER BY e.received_at DESC, e.id) AS n` + from + `) WHERE n = 1`
+		rest = ` FROM emails e WHERE e.id IN (` + newest + `) ORDER BY e.received_at DESC LIMIT ? OFFSET ?`
+		countQuery = "SELECT COUNT(DISTINCT " + conversation + ")" + from
+	}
+
+	emails, err := r.query(ctx, rest, viewerID, append(append([]interface{}{}, args...), limit, offset))
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to query emails: %w", err)
+		return nil, 0, err
+	}
+	if filters.Threads {
+		if err := r.threadCounts(ctx, emails, filters.Viewer, filters.OwnerID); err != nil {
+			return nil, 0, err
+		}
+	}
+
+	var total int
+	if err := r.db.QueryRowContext(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("failed to count emails: %w", err)
+	}
+	return emails, total, nil
+}
+
+// query runs listColumns + rest and scans the messages
+func (r *Repository) query(ctx context.Context, rest, viewerID string, args []interface{}) ([]*Email, error) {
+	rows, err := r.db.QueryContext(ctx, listColumns+rest, append([]interface{}{viewerID, viewerID}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query emails: %w", err)
 	}
 	defer rows.Close()
 
-	// Scan results
 	emails := []*Email{}
 	for rows.Next() {
 		var email Email
@@ -355,7 +387,7 @@ func (r *Repository) List(ctx context.Context, filters Filters, limit, offset in
 		var favorite bool
 		var tagIDs string
 
-		err := rows.Scan(
+		if err := rows.Scan(
 			&email.ID,
 			&email.OwnerID,
 			&email.Domain,
@@ -369,40 +401,28 @@ func (r *Repository) List(ctx context.Context, filters Filters, limit, offset in
 			&email.SizeBytes,
 			&flagsJSON,
 			&createdAtStr,
+			&email.ThreadID,
 			&favorite,
 			&tagIDs,
-		)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to scan email: %w", err)
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan email: %w", err)
 		}
 
-		// Parse timestamps
 		email.ReceivedAt = parseTime(receivedAtStr)
 		email.CreatedAt = parseTime(createdAtStr)
 		email.setMarks(favorite, tagIDs)
-
-		// Deserialize JSON fields
 		if err := json.Unmarshal([]byte(recipientsJSON), &email.Recipients); err != nil {
-			return nil, 0, fmt.Errorf("failed to unmarshal recipients: %w", err)
+			return nil, fmt.Errorf("failed to unmarshal recipients: %w", err)
 		}
 		if err := json.Unmarshal([]byte(flagsJSON), &email.Flags); err != nil {
-			return nil, 0, fmt.Errorf("failed to unmarshal flags: %w", err)
+			return nil, fmt.Errorf("failed to unmarshal flags: %w", err)
 		}
-
 		emails = append(emails, &email)
 	}
-
 	if err := rows.Err(); err != nil {
-		return nil, 0, fmt.Errorf("rows iteration error: %w", err)
+		return nil, fmt.Errorf("rows iteration error: %w", err)
 	}
-
-	var total int
-	err = r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to count emails: %w", err)
-	}
-
-	return emails, total, nil
+	return emails, nil
 }
 
 // UpdateFlags updates the flags for an email
@@ -769,7 +789,7 @@ func (r *Repository) Delete(ctx context.Context, id string) error {
 		return fmt.Errorf("email not found: %s", id)
 	}
 
-	for _, marks := range []string{"email_favorites", "email_tags"} {
+	for _, marks := range []string{"email_favorites", "email_tags", "email_refs"} {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+marks+" WHERE email_id = ?", id); err != nil {
 			return fmt.Errorf("failed to delete email marks: %w", err)
 		}

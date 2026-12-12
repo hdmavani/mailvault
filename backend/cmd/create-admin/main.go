@@ -17,13 +17,20 @@ func main() {
 	username := flag.String("username", "admin", "Admin username")
 	password := flag.String("password", "", "Admin password")
 	email := flag.String("email", "", "Admin email (optional)")
+	resetTwoFactor := flag.Bool("reset-two-factor", false,
+		"Turn off two-step sign-in for the existing account -username (lost phone and recovery codes)")
 	flag.Parse()
+
+	name := user.NormalizeUsername(*username)
+	if *resetTwoFactor {
+		turnOffTwoFactor(*configPath, name)
+		return
+	}
 
 	if *password == "" {
 		log.Fatal("password is required")
 	}
 
-	name := user.NormalizeUsername(*username)
 	for _, err := range []error{
 		user.ValidateUsername(name),
 		user.ValidateEmail(*email),
@@ -79,4 +86,30 @@ func main() {
 	}
 
 	fmt.Printf("User created successfully!\nID: %s\nUsername: %s\nRole: %s\n", u.ID, u.Username, u.Role)
+}
+
+// turnOffTwoFactor lets someone back into an account whose authenticator
+// app and recovery codes are both gone; whoever can run this on the server
+// can already read the database
+func turnOffTwoFactor(configPath, name string) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		log.Fatalf("Failed to load config: %v", err)
+	}
+	database, err := db.New(cfg.Database.Type, cfg.Database.DSN)
+	if err != nil {
+		log.Fatalf("failed to initialize database: %v", err)
+	}
+	defer database.Close()
+
+	ctx := context.Background()
+	userRepo := user.NewRepository(database)
+	u, err := userRepo.GetByUsername(ctx, name)
+	if err != nil {
+		log.Fatalf("No account '%s': %v", name, err)
+	}
+	if err := userRepo.DisableTOTP(ctx, u.ID); err != nil {
+		log.Fatalf("Failed to turn off two-step sign-in: %v", err)
+	}
+	fmt.Printf("Two-step sign-in is off for %s. They sign in with their password and can turn it on again in Settings.\n", u.Username)
 }

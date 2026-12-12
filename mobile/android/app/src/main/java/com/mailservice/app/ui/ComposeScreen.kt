@@ -300,7 +300,7 @@ private fun FromField(vm: AppViewModel, state: ComposeState) {
             ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                 choices.forEach { address ->
                     DropdownMenuItem(text = { Text(address) }, onClick = {
-                        state.from = address
+                        state.pickFrom(address)
                         open = false
                     })
                 }

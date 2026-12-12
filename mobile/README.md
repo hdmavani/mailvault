@@ -18,8 +18,15 @@ the App Store or TestFlight, so the iOS app has no download.
 
 ## What the apps do
 
-- **Sign in** with the server address, username and password. HTTPS only (plain HTTP is
-  accepted for `localhost`, `127.0.0.1` and the Android emulator's `10.0.2.2`, for development).
+- **Sign in** with the server address, username and password, and the code from an
+  authenticator app (or a recovery code) when the account uses two-step sign-in. HTTPS only
+  (plain HTTP is accepted for `localhost`, `127.0.0.1` and the Android emulator's `10.0.2.2`,
+  for development).
+- **New-mail notifications** (Android; a switch in the side menu): with no push service,
+  WorkManager wakes the app about every 15 minutes (later when the phone saves battery) and it
+  asks for unread inbox mail newer than the newest it already announced. Nothing is announced
+  while the app is on screen, and the lock screen shows only "New mail". iOS doesn't have this:
+  Apple gives background checks no schedule an app can rely on.
 - **Folders**: Inbox, Favorites, Sent, Drafts, Archive, Promotions, Spam, Trash; each inbox
   (address) the account reads, with unread counts; and the account's tags.
 - **Lists**: newest first, 50 at a time with more loaded on scroll, pull to refresh, search
@@ -37,6 +44,10 @@ the App Store or TestFlight, so the iOS app has no download.
   Send and Save draft. Replies quote the original and keep the thread (`in_reply_to`,
   `references`). Opening a draft continues it; sending or re-saving it moves the old copy
   to Trash, as the dashboard does.
+- **Signatures**: a new message, reply or forward gets the account's signature for the
+  From address (written in the dashboard, Settings → Signatures), as plain text after a
+  blank line and `-- `, above any quoted text. Picking another From swaps it, unless it was
+  edited. A continued draft keeps what it has. A server without signatures has none.
 
 Admin screens (accounts, domains, Cloudflare, import), agent tokens, templates, blocked
 senders and the rest of Settings stay in the web dashboard.
@@ -52,7 +63,7 @@ meant for people; the apps show them as they are. A `429` carries `Retry-After`.
 
 | Purpose | Request |
 |---|---|
-| Sign in / out | `POST /api/login` `{username, password}` → `{token, user}`; `POST /api/logout` |
+| Sign in / out | `POST /api/login` `{username, password, code?}` → `{token, user}`; a 401 with `X-Two-Factor: required` asks for the code from the authenticator app (or a recovery code), sent again with the password; `POST /api/logout` |
 | Account and its addresses | `GET /api/me` → `{user, mailboxes: [{address, user_id, created_at}]}` |
 | Inboxes with unread counts | `GET /api/inboxes` → `[{address, domain, user_id, username?, unread}]` (every address, for admins) |
 | List | `GET /api/emails?folder=&favorite=1&tag=&address=&q=&limit=&offset=` → `{emails, total, limit, offset}`; `folder` is `inbox`, `sent`, `drafts`, `archive`, `trash`, `spam`, `promotions` or `all` (everything but the trash, for Favorites and tags) |
@@ -64,6 +75,7 @@ meant for people; the apps show them as they are. A `429` carries `Retry-After`.
 | Move | `POST /api/emails/{id}/archive`, `/restore`, `/spam`, `/promotion`, `/inbox`; `DELETE /api/emails/{id}` (to Trash); `DELETE /api/emails/{id}/permanent` (from Trash, for good) |
 | Tags | `GET /api/tags` → `[{id, name, color, created_at}]`; `POST /api/tags` `{name, color}`; `POST` / `DELETE /api/emails/{id}/tags/{tag}` |
 | Contacts | `GET /api/contacts` → `[{id, name, email, note, …}]`; `POST /api/contacts` `{name, email, note}` |
+| Signatures | `GET /api/signatures` → `[{address, html, text, updated_at}]` (the apps use `text`; 404 on servers from before signatures) |
 | Send | `POST /api/emails/send`, multipart: `from`, `to`, `cc`, `bcc`, `subject`, `body` (HTML), `in_reply_to`, `references` (a JSON array), `attachments` (files) |
 | Save draft | `POST /api/emails/draft`, the same fields without attachments |
 

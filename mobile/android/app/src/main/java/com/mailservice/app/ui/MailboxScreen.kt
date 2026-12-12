@@ -1,5 +1,15 @@
 package com.mailservice.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.Switch
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -410,6 +420,7 @@ private fun Drawer(vm: AppViewModel, onSelect: (MailView) -> Unit) {
             }
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            NotificationsItem(vm)
             NavigationDrawerItem(
                 label = { Text("Sign out") },
                 icon = { Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null) },
@@ -429,3 +440,36 @@ private fun Section(title: String) {
         modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp),
     )
 }
+
+// New-mail notifications on this phone: asks Android's permission first
+// where it's needed (Android 13 and later)
+@Composable
+private fun NotificationsItem(vm: AppViewModel) {
+    val context = LocalContext.current
+    fun turnOn() {
+        vm.setNotifications(true)
+        if (!vm.notificationsOn) {
+            Toast.makeText(context, "Allow notifications for MailService in Android's settings.", Toast.LENGTH_LONG).show()
+        }
+    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) turnOn()
+        else Toast.makeText(context, "Notifications stay off.", Toast.LENGTH_SHORT).show()
+    }
+    NavigationDrawerItem(
+        label = { Text("New-mail notifications") },
+        icon = { Icon(Icons.Outlined.Notifications, contentDescription = null) },
+        badge = { Switch(checked = vm.notificationsOn, onCheckedChange = null) },
+        selected = false,
+        onClick = {
+            when {
+                vm.notificationsOn -> vm.setNotifications(false)
+                Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED -> ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else -> turnOn()
+            }
+        },
+    )
+}
+

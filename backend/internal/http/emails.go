@@ -89,6 +89,9 @@ func (s *Server) handleListEmails(w http.ResponseWriter, r *http.Request) {
 		// found wherever the message was filed
 		Favorite: r.URL.Query().Get("favorite") == "1" || r.URL.Query().Get("favorite") == "true",
 		TagID:    r.URL.Query().Get("tag"),
+		// One row per conversation: its newest message in the folder,
+		// with how many messages it has there and how many are unread
+		Threads: r.URL.Query().Get("threads") == "1" || r.URL.Query().Get("threads") == "true",
 	}
 
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -118,6 +121,31 @@ func (s *Server) handleListEmails(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusOK, response)
+}
+
+// handleGetThread returns every message of the conversation the email
+// belongs to that the caller may read, oldest first: drafts and the
+// trash are left out, except the email itself
+func (s *Server) handleGetThread(w http.ResponseWriter, r *http.Request) {
+	e, ok := s.ownedEmail(w, r)
+	if !ok {
+		return
+	}
+	u, ok := s.currentUser(w, r)
+	if !ok {
+		return
+	}
+	threadID := e.ThreadID
+	if threadID == "" {
+		threadID = e.ID
+	}
+	emails, err := s.emailRepo.Thread(r.Context(), threadID, e.ID, viewerFor(u))
+	if err != nil {
+		s.logger.ErrorContext(r.Context(), "failed to load thread", "email_id", e.ID, "error", err)
+		http.Error(w, "Failed to load conversation", http.StatusInternalServerError)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]interface{}{"emails": emails})
 }
 
 // handleGetEmail returns a single email's metadata
@@ -471,6 +499,7 @@ func (s *Server) handleSaveDraft(w http.ResponseWriter, r *http.Request) {
 		Domain:     domainName,
 		Mailbox:    "drafts",
 		MessageID:  messageID,
+		References: append([]string{inReplyTo}, references...),
 		Sender:     from,
 		Recipients: recipients,
 		Subject:    subject,

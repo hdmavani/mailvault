@@ -50,6 +50,15 @@ type Email struct {
 	// The marks of the account asking, never anyone else's (see Viewer)
 	Favorite bool     `json:"favorite"` // The viewer starred it
 	Tags     []string `json:"tags"`     // IDs of the viewer's tags on it
+
+	// Its conversation (see Repository.AssignThread); "" until assigned
+	ThreadID string `json:"thread_id"`
+	// In threaded listings: messages in the conversation the viewer can
+	// read, and how many of them are unread
+	ThreadCount  int `json:"thread_count,omitempty"`
+	ThreadUnread int `json:"thread_unread,omitempty"`
+	// Message-IDs from In-Reply-To and References, for Insert to thread it
+	References []string `json:"-"`
 }
 
 // Viewer is who is asking for mail: one account, which sees only its own
@@ -82,4 +91,7 @@ type Filters struct {
 	// Admins only: just the mail they read themselves, on their own addresses
 	// or ones no one holds, leaving out other accounts' messages
 	Personal bool
+	// One row per conversation: its newest message in this listing, with
+	// ThreadCount and ThreadUnread filled in
+	Threads bool
 }

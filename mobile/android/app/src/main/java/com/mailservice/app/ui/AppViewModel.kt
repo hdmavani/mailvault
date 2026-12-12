@@ -31,6 +31,7 @@ import com.mailservice.app.util.Quote
 import com.mailservice.app.util.folderOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import com.mailservice.app.notify.NewMail
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,14 +77,26 @@ class ReaderState(email: Email) {
     var busy by mutableStateOf(false)
 }
 
-class ComposeState(val draft: ComposeDraft, from: String) {
+// The signature as it goes at the end of the body: "-- " on its own line
+private fun signatureBlock(text: String?): String =
+    if (text.isNullOrBlank()) "" else "\n\n-- \n" + text.trim()
+
+class ComposeState(
+    val draft: ComposeDraft,
+    from: String,
+    // The account's signature for an address; a saved draft keeps its own
+    private val signatureFor: (String) -> String? = { null },
+) {
     var from by mutableStateOf(from)
+        private set
+    private var signature: String? = if (draft.replacesDraftId == null) signatureFor(from) else null
     var to by mutableStateOf(draft.to)
     var cc by mutableStateOf(draft.cc)
     var bcc by mutableStateOf(draft.bcc)
     var showCcBcc by mutableStateOf(draft.cc.isNotBlank() || draft.bcc.isNotBlank())
     var subject by mutableStateOf(draft.subject)
-    var body by mutableStateOf(draft.body)
+    var body by mutableStateOf(draft.body + signatureBlock(signature))
+    private val startBody = body
     var includeQuote by mutableStateOf(true)
     var replaces: String? = draft.replacesDraftId // the saved draft this one supersedes
     val files = mutableStateListOf<OutgoingFile>()
@@ -93,7 +106,17 @@ class ComposeState(val draft: ComposeDraft, from: String) {
 
     val changed: Boolean
         get() = to != draft.to || cc != draft.cc || bcc != draft.bcc || subject != draft.subject ||
-            body != draft.body || files.isNotEmpty() && draft.forwarded == null
+            body != startBody || files.isNotEmpty() && draft.forwarded == null
+
+    /** Sends from another address, swapping in its signature unless the old one was edited */
+    fun pickFrom(address: String) {
+        val old = signatureBlock(signature)
+        if (draft.replacesDraftId == null && (old.isEmpty() || body.endsWith(old))) {
+            signature = signatureFor(address)
+            body = body.removeSuffix(old) + signatureBlock(signature)
+        }
+        from = address
+    }
 }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -117,6 +140,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var contacts by mutableStateOf<List<Contact>>(emptyList())
         private set
+    // The account's signatures, by lowercase address
+    private var signatures: Map<String, String> = emptyMap()
     var inboxUnread by mutableIntStateOf(0)
         private set
 
@@ -160,7 +185,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) { endSession("Your session ended. Sign in again.") }
     }
 
+    // New-mail notifications, this phone's choice
+    var notificationsOn by mutableStateOf(NewMail.enabled(app) && NewMail.permitted(app))
+        private set
+
+    fun setNotifications(on: Boolean) {
+        val context = getApplication<Application>()
+        NewMail.setEnabled(context, on)
+        notificationsOn = on && NewMail.permitted(context)
+    }
+
     private fun start(session: SavedSession) {
+        NewMail.schedule(getApplication())
         api = client(session)
         server = session.server
         username = session.username
@@ -173,23 +209,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // --- Session ---
 
-    suspend fun signIn(serverInput: String, user: String, password: String): String? {
+    // What a sign-in attempt came to: signed in (no error, no code needed),
+    // a message to show, or a request for the two-step code
+    data class SignInResult(val error: String? = null, val needCode: Boolean = false)
+
+    suspend fun signIn(serverInput: String, user: String, password: String, code: String? = null): SignInResult {
         val address = try {
             ServerAddress.normalize(serverInput)
         } catch (e: IllegalArgumentException) {
-            return e.message
+            return SignInResult(e.message)
         }
-        if (user.isBlank() || password.isEmpty()) return "Enter your username and password."
+        if (user.isBlank() || password.isEmpty()) return SignInResult("Enter your username and password.")
         return try {
-            val res = ApiClient(address, null).login(user.trim(), password)
+            val res = ApiClient(address, null).login(user.trim(), password, code?.trim())
             val session = SavedSession(address, res.user.username, res.token)
             store.save(session)
             start(session)
-            null
+            SignInResult()
         } catch (e: ApiException) {
-            e.message
+            when {
+                // The password was right; ask for the code (without a message
+                // the first time)
+                e.twoFactor && code.isNullOrBlank() -> SignInResult(needCode = true)
+                e.twoFactor -> SignInResult(e.message, needCode = true)
+                else -> SignInResult(e.message)
+            }
         } catch (e: IOException) {
-            "Couldn't reach $address. Check the address and your connection."
+            SignInResult("Couldn't reach $address. Check the address and your connection.")
         }
     }
 
@@ -207,6 +253,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun endSession(message: String?) {
         if (!signedIn) return
+        NewMail.cancel(getApplication())
         store.clear()
         api = null
         signedIn = false
@@ -214,6 +261,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         inboxes = emptyList()
         tags = emptyList()
         contacts = emptyList()
+        signatures = emptyMap()
         inboxUnread = 0
         emails.clear()
         total = 0
@@ -245,6 +293,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             attempt { me = it.me() }
             attempt { tags = it.tags() }
             attempt { contacts = it.contacts() }
+            // Quietly: a server from before signatures has none to offer
+            try {
+                signatures = api?.signatures().orEmpty().associate { it.address.lowercase() to it.text }
+            } catch (_: ApiException) {
+            } catch (_: IOException) {
+            }
             refreshCounts()
         }
     }
@@ -562,7 +616,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             ?: me?.mailboxes?.firstOrNull()?.address?.lowercase()
             ?: choices.firstOrNull()
             .orEmpty()
-        val state = ComposeState(draft, from)
+        val state = ComposeState(draft, from) { signatures[it.lowercase()] }
         compose = state
         stack = stack + Screen.Compose(draft)
         draft.forwarded?.let { fwd ->

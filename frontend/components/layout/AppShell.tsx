@@ -6,12 +6,15 @@ import { Menu as MenuIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/Button"
 import { Brand, Sidebar } from "@/components/layout/Sidebar"
+import { useNewMailWatcher } from "@/lib/newMail"
 
 // Sidebar on the canvas, content on a raised panel beside it. Below md the
 // panel fills the screen and the sidebar becomes a slide-in drawer.
 export function AppShell({ children }: { children: React.ReactNode }) {
     const pathname = usePathname()
     const [navOpen, setNavOpen] = useState(false)
+    // Unread count in the tab title, and notifications for new mail
+    useNewMailWatcher()
 
     useEffect(() => setNavOpen(false), [pathname])
 
