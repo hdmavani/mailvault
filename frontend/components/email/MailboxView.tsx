@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, RefreshCw, Search, Tags, X } from "lucide-react";
 
+import { useMailCheck } from "@/lib/mailCheck";
 import { MAIL_CHANGED, MailServiceAPI, folderOf, isRead, notifyUnreadChanged, type Email, type EmailListResponse, type Folder, type MailView } from "@/lib/api";
 import { errorMessage, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -21,9 +22,6 @@ import { EmailList } from "./EmailList";
 import { ReadingPane, type EmailAction } from "./ReadingPane";
 
 const PAGE_SIZE = 50;
-
-// New mail is picked up on this interval while the tab is visible
-const POLL_INTERVAL_MS = 60_000;
 
 const titles: Record<MailView, string> = {
   inbox: "Inbox",
@@ -149,13 +147,9 @@ export function MailboxView({ folder: view }: { folder: MailView }) {
     return () => window.removeEventListener(MAIL_CHANGED, onChange);
   }, [reload]);
 
-  // Check for new mail periodically, but not from a background tab
-  useEffect(() => {
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") reload(true);
-    }, POLL_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [reload]);
+  // New mail shows up on its own: on an interval, and as soon as the reader
+  // comes back to the tab
+  useMailCheck(() => reload(true));
 
   const submitSearch = (e: React.FormEvent) => {
     e.preventDefault();

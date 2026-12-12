@@ -26,6 +26,7 @@ import {
 } from "lucide-react"
 
 import { cn } from "@/lib/utils"
+import { useMailCheck } from "@/lib/mailCheck"
 import { MAIL_CHANGED, MailServiceAPI, UNREAD_CHANGED, type Domain, type Inbox as InboxInfo } from "@/lib/api"
 import { formatNumber } from "@/lib/format"
 import { APP_NAME } from "@/lib/brand"
@@ -75,25 +76,20 @@ export function Brand() {
     )
 }
 
-// Unread mail is picked up on this interval while the tab is visible
-const UNREAD_POLL_MS = 60_000
-
-// Calls refresh now, whenever mail or read state changes, and on an interval
-// while the tab is visible
+// Calls refresh now, whenever mail or read state changes, and when new mail
+// may have arrived (an interval, and coming back to the tab), so the counts
+// stay right on every page, settings included
 function useMailRefresh(refresh: () => void) {
     useEffect(() => {
         refresh()
         window.addEventListener(UNREAD_CHANGED, refresh)
         window.addEventListener(MAIL_CHANGED, refresh)
-        const timer = setInterval(() => {
-            if (document.visibilityState === "visible") refresh()
-        }, UNREAD_POLL_MS)
         return () => {
             window.removeEventListener(UNREAD_CHANGED, refresh)
             window.removeEventListener(MAIL_CHANGED, refresh)
-            clearInterval(timer)
         }
     }, [refresh])
+    useMailCheck(refresh)
 }
 
 function useUnreadCount(domainId?: string, address?: string) {
